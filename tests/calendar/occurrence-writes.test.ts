@@ -165,6 +165,26 @@ describe('setOccurrence', () => {
     await expect(setOccurrence(repo, o, { done: true })).rejects.toThrow();
     expect(await overridesOf(repo)).toEqual([]);
   });
+  it('the parent changed between render and write: defaults and isRepeating follow the freshly loaded parent', async () => {
+    const e = await repo.create('events', DAILY);
+    const rendered = await occ(repo, e, '2026-12-03');
+    await repo.update('events', e.id, { title: 'Daily', note: 'new', starts_at: '2026-12-01T10:00', ends_at: '2026-12-01T10:45' });
+    // Equal to the fresh parent's values, so "no exception here"; the stale render would have stored them.
+    await setOccurrence(repo, rendered, { title: 'Daily', note: 'new', starts_at: '2026-12-03T10:00', ends_at: '2026-12-03T10:45' });
+    expect((await overridesOf(repo))[0]).toMatchObject({ title: null, note: null, starts_at: null, ends_at: null });
+    // The stale render's values now differ from the defaults, so they are kept.
+    await setOccurrence(repo, rendered, { title: 'Standup', starts_at: '2026-12-03T09:00' });
+    expect((await overridesOf(repo))[0]).toMatchObject({ title: 'Standup', starts_at: '2026-12-03T09:00' });
+
+    // No longer repeating: refused even though the render still repeats.
+    await repo.update('events', e.id, { rrule: null });
+    await expect(setOccurrence(repo, rendered, { done: true })).rejects.toThrow('not a repeating event');
+    // Repeating again although the render says it does not: allowed.
+    const once = { ...rendered, event: { ...rendered.event, rrule: null } };
+    await repo.update('events', e.id, { rrule: 'FREQ=DAILY;INTERVAL=1' });
+    await setOccurrence(repo, once, { done: true });
+    expect((await overridesOf(repo))[0].done).toBe(true);
+  });
   it('lowercases an upper-case event id on the occurrence', async () => {
     const e = await repo.create('events', DAILY);
     const o = await occ(repo, e, '2026-12-03');

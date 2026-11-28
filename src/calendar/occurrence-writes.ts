@@ -3,7 +3,7 @@
 // and the server merges them, instead of making two rows.
 
 import { InvalidRecordError, PurgedRecordError, RecordExistsError, TrashedRecordError, type Repo } from '../data/repo';
-import type { OverrideFields, OverrideRecord } from '../domain/types';
+import type { EventRecord, OverrideFields, OverrideRecord } from '../domain/types';
 import { isRepeating, type Occurrence } from './expand';
 
 /** Fixed namespace for override ids. Never change it: every stored id depends on it. */
@@ -55,11 +55,10 @@ function local(t: number, allDay: boolean): string {
 }
 
 /** The start and end this occurrence has when no override moves it: the event's own times on the occurrence's date. */
-function defaultTimes(o: Occurrence): { starts_at: string | null; ends_at: string | null } {
-  const e = o.event;
+function defaultTimes(e: EventRecord, occurrenceDate: string): { starts_at: string | null; ends_at: string | null } {
   const start = floating(e.starts_at);
   if (start === null) return { starts_at: null, ends_at: null };
-  const date = floating(o.occurrenceDate);
+  const date = floating(occurrenceDate);
   if (date === null) return { starts_at: null, ends_at: null };
   const timeOfDay = e.all_day ? 0 : start % DAY;
   const s = date + timeOfDay;
@@ -80,17 +79,24 @@ function defaultTimes(o: Occurrence): { starts_at: string | null; ends_at: strin
  * MAX_IDS dead ids it gives up with PurgedRecordError.
  */
 export async function setOccurrence(repo: Repo, o: Occurrence, patch: Patch): Promise<void> {
-  if (!isRepeating(o.event)) throw new InvalidRecordError('not a repeating event');
-  const eventId = o.event.id.toLowerCase();
-  const parent = await repo.get('events', eventId);
-  if (parent === undefined) throw new PurgedRecordError(`The event ${eventId} was purged`);
-  if (parent.deleted_at !== null) throw new TrashedRecordError(`The event ${eventId} is in the trash`);
-
-  const fields = toFields({ title: o.event.title, note: o.event.note, ...defaultTimes(o) }, patch);
+  const parent = await liveRepeatingParent(repo, o);
+  const eventId = parent.id;
+  // The defaults come from the parent as stored now, not as it was when the occurrence was drawn.
+  const fields = toFields({ title: parent.title, note: parent.note, ...defaultTimes(parent, o.occurrenceDate) }, patch);
   for (let n = 0; n < MAX_IDS; n++) {
     if (await writeAt(repo, await overrideId(eventId, o.occurrenceDate, n), eventId, o.occurrenceDate, fields)) return;
   }
   throw new PurgedRecordError('这一次已被永久清除');
+}
+
+/** The occurrence's event, freshly loaded. Throws when it is purged, trashed, or (as stored now) does not repeat. */
+async function liveRepeatingParent(repo: Repo, o: Occurrence): Promise<EventRecord> {
+  const eventId = o.event.id.toLowerCase();
+  const parent = await repo.get('events', eventId);
+  if (parent === undefined) throw new PurgedRecordError(`The event ${eventId} was purged`);
+  if (parent.deleted_at !== null) throw new TrashedRecordError(`The event ${eventId} is in the trash`);
+  if (!isRepeating(parent)) throw new InvalidRecordError('not a repeating event');
+  return parent;
 }
 
 /** How many ids of one occurrence's chain setOccurrence tries. */
@@ -136,11 +142,8 @@ async function writeAt(repo: Repo, id: string, eventId: string, date: string, fi
  */
 export async function restoreOccurrence(repo: Repo, o: Occurrence): Promise<void> {
   const patch: Patch = { cancelled: false, title: null, starts_at: null, ends_at: null, note: null };
-  const eventId = o.event.id.toLowerCase();
+  const eventId = (await liveRepeatingParent(repo, o)).id;
   const current = (await repo.list('event_overrides')).find((r) => r.event_id === eventId && r.occurrence_date === o.occurrenceDate);
   if (current === undefined) return setOccurrence(repo, o, patch);
-  const parent = await repo.get('events', eventId);
-  if (parent === undefined) throw new PurgedRecordError(`The event ${eventId} was purged`);
-  if (parent.deleted_at !== null) throw new TrashedRecordError(`The event ${eventId} is in the trash`);
   await repo.update('event_overrides', current.id, patch);
 }
