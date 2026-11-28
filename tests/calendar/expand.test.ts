@@ -183,3 +183,19 @@ describe('occurrences: performance', () => {
     expect(performance.now() - t0).toBeLessThan(500);
   });
 });
+
+describe('occurrences: an old open-ended rule gives the same dates as walking it from the start (Task 5 speed-up)', () => {
+  // A COUNT rule is always walked from its start, so a large COUNT is the reference for the open-ended one.
+  const same = (rrule: string, starts_at: string, from: string, to: string) => {
+    const open = occurrences(timed({ starts_at, rrule }), [], from, to);
+    const walked = occurrences(timed({ starts_at, rrule: `${rrule};COUNT=999` }), [], from, to);
+    expect(open.length).toBeGreaterThan(0);
+    expect(open.map((o) => o.starts_at)).toEqual(walked.map((o) => o.starts_at));
+  };
+  it('daily every 3 days', () => same('FREQ=DAILY;INTERVAL=3', '2000-01-01T07:45', '2007-01-01', '2007-02-11'));
+  it('every 2 weeks on Monday and Thursday', () => same('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH', '2000-01-05T21:00', '2015-06-01', '2015-07-31'));
+  it('every 5 weeks without BYDAY', () => same('FREQ=WEEKLY;INTERVAL=5', '2001-02-03T00:00', '2020-01-01', '2020-12-31'));
+  it('an UNTIL still ends it', () =>
+    expect(dates(occurrences(timed({ starts_at: '2000-01-01T08:00', rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261202' }), [], '2026-11-30', '2026-12-05')))
+      .toEqual(['2026-11-30', '2026-12-01', '2026-12-02']));
+});

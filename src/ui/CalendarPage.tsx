@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { eventTime } from '../agenda/agenda';
 import type { Services } from '../app/services';
-import { eventsByDay, eventsOnDay, monthGrid } from '../calendar/month';
+import { isRepeating, type Occurrence } from '../calendar/expand';
+import { eventsByDay, eventsOnDay, monthGrid, type DayEntry } from '../calendar/month';
 import { deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
 import type { EventRecord } from '../domain/types';
 import { useLiveRecords } from './useLiveRecords';
@@ -15,6 +15,8 @@ export interface CalendarPageProps {
   /** 新建事项 for the selected day (the editor itself is wired by the shell). */
   onNewEvent: (date: string) => void;
   onOpenEvent: (e: EventRecord) => void;
+  /** Opens one occurrence of a repeating event. Without it, an occurrence opens its event via onOpenEvent. */
+  onOpenOccurrence?: (o: Occurrence) => void;
 }
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -39,18 +41,25 @@ function shiftMonth(day: string, delta: number): string {
   return `${prefix}${String(d).padStart(2, '0')}`;
 }
 
-const isDoneImportant = (e: EventRecord): boolean => e.important && e.done;
+const isDoneImportant = (o: Occurrence): boolean => o.event.important && o.done;
+const entryKey = (x: DayEntry): string => `${x.occurrence.event.id}/${x.occurrence.occurrenceDate}`;
 
 /** The calendar: a Monday-first month grid on top, the events of the selected day below. */
-export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEvent }: CalendarPageProps) {
+export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEvent, onOpenOccurrence }: CalendarPageProps) {
   const events = useLiveRecords(services.repo, services.engine, 'events');
+  const overrides = useLiveRecords(services.repo, services.engine, 'event_overrides');
   const tz = deviceZone();
   const today = localDateOf(new Date(), tz);
   const year = Number(day.slice(0, 4));
   const month = Number(day.slice(5, 7));
   const weeks = useMemo(() => monthGrid(year, month), [year, month]);
-  const byDay = useMemo(() => eventsByDay(events, weeks.flat(), tz), [weeks, events, tz]);
-  const selected = useMemo(() => byDay.get(day) ?? eventsOnDay(events, day, tz), [byDay, day, events, tz]);
+  // Expanding repeating events is the costly part: it runs only when the data, the grid or the zone changes.
+  const byDay = useMemo(() => eventsByDay(events, overrides, weeks.flat(), tz), [weeks, events, overrides, tz]);
+  const selected = useMemo(() => byDay.get(day) ?? eventsOnDay(events, overrides, day, tz), [byDay, day, events, overrides, tz]);
+  const open = (o: Occurrence): void => {
+    if (onOpenOccurrence && isRepeating(o.event)) onOpenOccurrence(o);
+    else onOpenEvent(o.event);
+  };
 
   return (
     <section className="page calendar-page">
@@ -82,7 +91,7 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
               if (date.slice(0, 7) !== day.slice(0, 7)) classes.push('outside');
               if (date === today) classes.push('today');
               if (date === day) classes.push('selected');
-              const doneCount = list.filter((e) => e.done).length;
+              const doneCount = list.filter((x) => x.occurrence.done).length;
               const name =
                 list.length > 0 ? `${monthDay(date)}，有 ${list.length} 个事项${doneCount > 0 ? `，其中 ${doneCount} 个已完成` : ""}` : monthDay(date);
               return (
@@ -99,11 +108,11 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
                       {Number(date.slice(8, 10))}
                     </span>
                     <span className="dots" aria-hidden="true">
-                      {list.slice(0, MAX_DOTS).map((e) => (
+                      {list.slice(0, MAX_DOTS).map((x) => (
                         <span
-                          key={e.id}
+                          key={entryKey(x)}
                           data-testid="event-dot"
-                          className={`event-dot${e.important ? ' important' : ''}${isDoneImportant(e) ? ' done-important' : ''}`}
+                          className={`event-dot${x.occurrence.event.important ? ' important' : ''}${isDoneImportant(x.occurrence) ? ' done-important' : ''}`}
                         />
                       ))}
                     </span>
@@ -124,17 +133,18 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
         <p className="muted empty">这一天没有事项</p>
       ) : (
         <ul className="day-events" aria-label={`${monthDay(day)}的事项`}>
-          {selected.map((e) => {
-            const time = eventTime(e, tz);
+          {selected.map((x) => {
+            const o = x.occurrence;
+            const e = o.event;
             const foreign = !e.all_day && e.tz !== null && e.tz !== tz;
             return (
-              <li key={e.id} className="day-event">
-                <button type="button" className="day-event-btn" onClick={() => onOpenEvent(e)}>
+              <li key={entryKey(x)} className="day-event">
+                <button type="button" className="day-event-btn" onClick={() => open(o)}>
                   <span className="event-time">
-                    {e.all_day ? '全天' : (time ?? '')}
-                    {foreign && <span className="event-tz">{zoneLabel(e.tz as string, e.starts_at)}</span>}
+                    {e.all_day ? '全天' : (x.time ?? '')}
+                    {foreign && <span className="event-tz">{zoneLabel(e.tz as string, o.starts_at)}</span>}
                   </span>
-                  <span className={`event-title${e.done ? ' done' : ''}${isDoneImportant(e) ? ' done-important' : ''}`}>{e.title}</span>
+                  <span className={`event-title${o.done ? ' done' : ''}${isDoneImportant(o) ? ' done-important' : ''}`}>{o.title}</span>
                 </button>
               </li>
             );

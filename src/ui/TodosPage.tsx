@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { buildAgenda, goalsOf, type AgendaItem, type SortMode } from '../agenda/agenda';
 import type { Services } from '../app/services';
+import { setOccurrence } from '../calendar/occurrence-writes';
 import { addDays, deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
 import type { TodoRecord } from '../domain/types';
 import { GoalCard } from './GoalCard';
@@ -37,6 +38,9 @@ export function dateLabel(date: string, time: string | null, today: string): str
   else day = `${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
   return time ? `${day} ${time}` : day;
 }
+
+/** A repeating event gives one row per occurrence, so its original date is part of the key. */
+const rowKey = (item: AgendaItem): string => `${item.source}-${item.id}-${item.occurrenceDate ?? ''}`;
 
 function deviceZone(): string {
   const tz = deviceTimeZone();
@@ -90,6 +94,7 @@ function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
   const { repo, engine, db } = services;
   const todos = useLiveRecords(repo, engine, 'todos');
   const events = useLiveRecords(repo, engine, 'events');
+  const overrides = useLiveRecords(repo, engine, 'event_overrides');
   const { error, attempt } = useWriteAttempt();
 
   const [mode, setMode] = useState<SortMode>('priority');
@@ -139,13 +144,23 @@ function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
   }
 
   function tick(item: AgendaItem, done: boolean) {
-    void attempt(() => (item.source === 'todo' ? repo.update('todos', item.id, { done }) : repo.update('events', item.id, { done })));
+    void attempt(() => {
+      if (item.source === 'todo') return repo.update('todos', item.id, { done });
+      // A repeating event's occurrence keeps its done in its own override (spec 6.3).
+      if (item.occurrence) return setOccurrence(repo, item.occurrence, { done });
+      return repo.update('events', item.id, { done });
+    });
   }
 
   const tz = deviceZone();
   const now = new Date();
   const today = localDateOf(now, tz);
-  const agenda = buildAgenda(todos, events, { now, tz, mode, showDone });
+  // Typing in the quick form re-renders: only a data, setting or date change rebuilds (and re-expands) the list.
+  // `today` stands for `now` in the deps: the list depends on the device date only.
+  const agenda = useMemo(
+    () => buildAgenda(todos, events, overrides, { now, tz, mode, showDone }),
+    [todos, events, overrides, tz, mode, showDone, today],
+  );
   const byId = new Map(todos.map((t) => [t.id, t]));
   const openCount = agenda.groups.reduce((n, g) => n + g.items.length, 0);
 
@@ -153,14 +168,14 @@ function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
     const todo = item.source === 'todo' ? byId.get(item.id) : undefined;
     if (todo && editing === item.id) {
       return (
-        <li key={`${item.source}-${item.id}`} className="agenda-item editing">
+        <li key={rowKey(item)} className="agenda-item editing">
           <TodoEditor todo={todo} repo={repo} onClose={() => setEditing(null)} />
         </li>
       );
     }
     return (
       <AgendaRow
-        key={`${item.source}-${item.id}`}
+        key={rowKey(item)}
         item={item}
         note={todo?.note ?? ''}
         today={today}

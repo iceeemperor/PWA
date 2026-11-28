@@ -4,6 +4,8 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
+import { occurrences, type Occurrence } from '../../src/calendar/expand';
+import { setOccurrence } from '../../src/calendar/occurrence-writes';
 import type { EventRecord } from '../../src/domain/types';
 import { CalendarPage } from '../../src/ui/CalendarPage';
 import { createTestServices } from '../helpers/ui-services';
@@ -176,4 +178,40 @@ it('clamps to 29 February in a leap year', async () => {
   renderPage('2028-01-31');
   await userEvent.click(screen.getByRole('button', { name: '下个月' }));
   expect(onDayChange).toHaveBeenLastCalledWith('2028-02-29');
+});
+
+it('a repeating event shows on each of its days; clicking one calls onOpenOccurrence with that occurrence', async () => {
+  const e = await s.repo.create('events', { title: '周会', all_day: false, starts_at: '2026-11-02T10:00', tz: 'Asia/Shanghai', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' });
+  const onOpenOccurrence = vi.fn<(o: Occurrence) => void>();
+  render(<CalendarPage services={s} day="2026-11-23" onDayChange={onDayChange} onNewEvent={onNewEvent} onOpenEvent={onOpenEvent} onOpenOccurrence={onOpenOccurrence} />);
+  for (const d of ['11月2日', '11月9日', '11月16日', '11月23日', '11月30日']) expect(await screen.findByRole('button', { name: `${d}，有 1 个事项` })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '11月24日' })).toBeInTheDocument();
+  const item = within(screen.getByRole('list', { name: '11月23日的事项' })).getByRole('listitem');
+  expect(item).toHaveTextContent('10:00');
+  await userEvent.click(within(item).getByRole('button', { name: /周会/ }));
+  expect(onOpenOccurrence).toHaveBeenCalledWith(expect.objectContaining({ occurrenceDate: '2026-11-23', event: expect.objectContaining({ id: e.id }) }));
+  expect(onOpenEvent).not.toHaveBeenCalled();
+});
+
+it('without onOpenOccurrence, clicking an occurrence opens its event', async () => {
+  const e = await s.repo.create('events', { title: '周会', starts_at: '2026-11-02', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' });
+  renderPage('2026-11-23');
+  await userEvent.click(await screen.findByRole('button', { name: /周会/ }));
+  expect(onOpenEvent).toHaveBeenCalledWith(expect.objectContaining({ id: e.id }));
+});
+
+it("an occurrence's override shows live: a ticked one is struck and counted, a cancelled one disappears, a renamed one shows its title", async () => {
+  const e = await s.repo.create('events', { title: '晨跑', starts_at: '2026-11-01', important: true, rrule: 'FREQ=DAILY;INTERVAL=1' });
+  renderPage('2026-11-23');
+  await screen.findByRole('button', { name: '11月23日，有 1 个事项' });
+  const occ = (date: string) => occurrences(e, [], date, date)[0];
+  await setOccurrence(s.repo, occ('2026-11-23'), { done: true });
+  await setOccurrence(s.repo, occ('2026-11-24'), { cancelled: true });
+  await setOccurrence(s.repo, occ('2026-11-25'), { title: '慢跑' });
+  const cell = await screen.findByRole('button', { name: '11月23日，有 1 个事项，其中 1 个已完成' });
+  expect(within(cell).getByTestId('event-dot')).toHaveClass('done-important');
+  expect(screen.getByText('晨跑')).toHaveClass('done-important');
+  expect(screen.getByRole('button', { name: '11月24日' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '11月22日，有 1 个事项' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '11月25日，有 1 个事项' })).toBeInTheDocument();
 });

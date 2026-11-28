@@ -54,7 +54,7 @@ describe('events converge across devices and offline', () => {
     await a.engine.sync(); await b.engine.sync();
     const todos = (await b.repo.list('todos')) as TodoRecord[];
     const events = (await b.repo.list('events')) as EventRecord[];
-    const agenda = buildAgenda(todos, events, { now: new Date('2026-11-23T04:00:00Z'), tz: 'Asia/Shanghai', mode: 'date', showDone: false });
+    const agenda = buildAgenda(todos, events, [], { now: new Date('2026-11-23T04:00:00Z'), tz: 'Asia/Shanghai', mode: 'date', showDone: false });
     expect(await b.repo.get('events', e.id)).toMatchObject({ important: true });
     expect(agenda.groups.flatMap((g) => g.items).map((i) => i.id)).toContain(e.id);
   });

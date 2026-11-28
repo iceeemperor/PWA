@@ -67,6 +67,14 @@ function localOf(t: number, allDay: boolean): string {
 
 /** The rule's original start times (floating UTC) whose date is in [from, to]. Never uses `.all()`. */
 function expand(r: Recurrence, start: number, from: number, to: number): number[] {
+  // `rrule` walks every occurrence from dtstart, so an old daily event costs its whole age on every call. Without a
+  // COUNT, moving dtstart forward by whole periods (days, or weeks for WEEKLY, which keeps the weekday and the week
+  // phase) yields the same dates from there on. Monthly and yearly rules are cheap enough as they are.
+  if (r.count === null && (r.freq === 'DAILY' || r.freq === 'WEEKLY')) {
+    const period = (r.freq === 'DAILY' ? 1 : 7) * r.interval * DAY;
+    const skip = Math.floor((from - start) / period) - 1;
+    if (skip > 0) start += skip * period;
+  }
   const rule = new RRule(
     {
       freq: FREQ[r.freq],

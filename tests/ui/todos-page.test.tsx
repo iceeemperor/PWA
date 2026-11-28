@@ -532,3 +532,40 @@ describe('weather line', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('recurring events (stage 3)', () => {
+  const daily = () => s.repo.create('events', { title: '晨跑', starts_at: '2026-11-20', important: true, rrule: 'FREQ=DAILY;INTERVAL=1' });
+
+  it('shows each occurrence of an important repeating event from today to today+14', async () => {
+    await daily();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: '晨跑' })).toHaveLength(15));
+    expect(screen.queryByText('已过期')).toBeNull();
+  });
+
+  it("ticking a recurring item in 近期 writes that occurrence's override done, and the event's own done stays false", async () => {
+    const e = await daily();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: '晨跑' })).toHaveLength(15));
+    await userEvent.click(screen.getAllByRole('checkbox', { name: '晨跑' })[0]);
+    await waitFor(async () => expect(await s.repo.list('event_overrides')).toMatchObject([{ event_id: e.id, occurrence_date: '2026-11-23', done: true }]));
+    expect((await s.repo.get('events', e.id))?.done).toBe(false);
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: '晨跑' })).toHaveLength(14));
+    // 显示已完成 lists it; unticking it there writes the override back.
+    await userEvent.click(screen.getByRole('checkbox', { name: '显示已完成' }));
+    const section = await screen.findByRole('region', { name: '已完成' });
+    const box = within(section).getByRole('checkbox', { name: '晨跑' });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    await waitFor(async () => expect((await s.repo.list('event_overrides'))[0].done).toBe(false));
+  });
+
+  it('a refused occurrence tick shows the write error', async () => {
+    await daily();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: '晨跑' })).toHaveLength(15));
+    vi.spyOn(s.repo, 'create').mockRejectedValue(new LocalWriteError('full'));
+    await userEvent.click(screen.getAllByRole('checkbox', { name: '晨跑' })[0]);
+    expect(await screen.findByText('保存失败')).toBeInTheDocument();
+  });
+});
