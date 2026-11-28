@@ -3,6 +3,10 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
+import { buildAgenda } from '../../src/agenda/agenda';
+import { occurrences } from '../../src/calendar/expand';
+import { eventsByDay } from '../../src/calendar/month';
+import { setOccurrence } from '../../src/calendar/occurrence-writes';
 import { PurgedRecordError } from '../../src/data/repo';
 import { Settings } from '../../src/ui/Settings';
 import { TrashSection, daysUntilPurge } from '../../src/ui/TrashSection';
@@ -115,6 +119,77 @@ describe('TrashSection', () => {
     render(<TrashSection services={services} />);
     await userEvent.click(await screen.findByRole('button', { name: '恢复' }));
     expect(await screen.findByText('操作失败，请重试')).toBeTruthy();
+  });
+
+  describe('cancelled occurrences (仅删除这一次)', () => {
+    const DAILY = { title: '晨会', all_day: true, starts_at: '2026-11-20', ends_at: null, tz: null, rrule: 'FREQ=DAILY;INTERVAL=1', important: true };
+    const TZ = 'Asia/Shanghai';
+    async function cancelled(date: string, patch: Record<string, unknown> = {}) {
+      const e = await services.repo.create('events', DAILY as never);
+      const o = occurrences(e, [], date, date)[0];
+      await setOccurrence(services.repo, o, { cancelled: true, ...patch });
+      return e;
+    }
+    async function visible(date: string) {
+      const events = await services.repo.list('events');
+      const ov = await services.repo.list('event_overrides');
+      const inMonth = eventsByDay(events, ov, [date], TZ).get(date)!.some((x) => x.occurrence.occurrenceDate === date);
+      const ag = buildAgenda([], events, ov, { now: new Date(), tz: TZ, mode: 'date', showDone: true });
+      const inAgenda = [...ag.groups.flatMap((g) => g.items), ...ag.done].some((i) => i.occurrence?.occurrenceDate === date);
+      return { inMonth, inAgenda };
+    }
+
+    it('lists one under 日历 as 「<title> · M月D日（仅这一次）」 with no days left; 恢复 brings it back in the month view and 近期', async () => {
+      const e = await cancelled('2026-11-25', { title: '特别晨会' });
+      expect(await visible('2026-11-25')).toEqual({ inMonth: false, inAgenda: false });
+      render(<TrashSection services={services} />);
+      const row = (await screen.findByText('特别晨会 · 11月25日（仅这一次）')).closest('li')!;
+      expect(screen.getByRole('heading', { name: '日历' })).toBeTruthy();
+      expect(within(row).queryByText(/还剩|即将清除/)).toBeNull();
+      expect(screen.queryByText('回收站是空的')).toBeNull();
+      await userEvent.click(within(row).getByRole('button', { name: '恢复' }));
+      await waitFor(() => expect(screen.queryByText(/仅这一次/)).toBeNull());
+      expect(await screen.findByText('回收站是空的')).toBeTruthy();
+      const list = await services.repo.list('event_overrides');
+      expect(list).toEqual([expect.objectContaining({ event_id: e.id, occurrence_date: '2026-11-25', cancelled: false, title: null })]);
+      expect(await visible('2026-11-25')).toEqual({ inMonth: true, inAgenda: true });
+    });
+
+    it('re-reads live: an occurrence cancelled while the section is open appears', async () => {
+      render(<TrashSection services={services} />);
+      expect(await screen.findByText('回收站是空的')).toBeTruthy();
+      await cancelled('2026-11-26');
+      expect(await screen.findByText('晨会 · 11月26日（仅这一次）')).toBeTruthy();
+    });
+
+    it('is not listed when its event is trashed: the event is listed instead', async () => {
+      const e = await cancelled('2026-11-25');
+      await services.repo.remove('events', e.id);
+      render(<TrashSection services={services} />);
+      expect(await screen.findByTestId('trash-event-title')).toHaveProperty('textContent', '晨会');
+      expect(screen.queryByText(/仅这一次/)).toBeNull();
+    });
+
+    it('is not listed when its event is purged or no longer repeats; then the trash is empty', async () => {
+      const e = await cancelled('2026-11-25');
+      const e2 = await cancelled('2026-11-26');
+      await services.repo.update('events', e2.id, { rrule: null });
+      const stored = await services.db.raw.get('events', e.id);
+      await services.db.raw.put('events', { ...stored!, deleted_at: '2026-10-01T00:00:00Z', purged_at: '2026-11-01T00:00:00Z' });
+      render(<TrashSection services={services} />);
+      expect(await screen.findByText('回收站是空的')).toBeTruthy();
+      expect(screen.queryByText(/仅这一次/)).toBeNull();
+    });
+
+    it('a failed 恢复 shows the write error', async () => {
+      await cancelled('2026-11-25');
+      vi.spyOn(services.repo, 'update').mockRejectedValue(new Error('boom'));
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      render(<TrashSection services={services} />);
+      const row = (await screen.findByText('晨会 · 11月25日（仅这一次）')).closest('li')!;
+      await userEvent.click(within(row).getByRole('button', { name: '恢复' }));
+      expect(await screen.findByText('操作失败，请重试')).toBeTruthy();
+    });
   });
 
   it('appears in Settings before 同步失败', async () => {

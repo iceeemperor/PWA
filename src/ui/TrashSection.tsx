@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Services } from '../app/services';
+import { isRepeating, occurrences, type Occurrence } from '../calendar/expand';
+import { restoreOccurrence } from '../calendar/occurrence-writes';
 import { PurgedRecordError } from '../data/repo';
-import type { TableName } from '../domain/types';
+import type { EventRecord, OverrideRecord, TableName } from '../domain/types';
 import { useLiveRecords } from './useLiveRecords';
 import { writeErrorMessage } from './write-error';
 
@@ -35,10 +37,37 @@ function byNewest(a: Row, b: Row): number {
   return a.deletedAt < b.deletedAt ? 1 : a.deletedAt > b.deletedAt ? -1 : 0;
 }
 
+/** M月D日 of a `YYYY-MM-DD` date, as written (no zone). */
+function localDateText(date: string): string {
+  const m = /^[0-9]{4}-([0-9]{2})-([0-9]{2})$/.exec(date);
+  return m ? `${+m[1]}月${+m[2]}日` : date;
+}
+
+/**
+ * Occurrences cancelled with 仅删除这一次 (live overrides with cancelled set) of live, repeating events, by date. They
+ * are not in the trash and never purged on their own, so they have no days left. An occurrence whose date the rule no
+ * longer produces is left out: restoring it would show nothing. A trashed event's cancelled occurrences come back
+ * with the event, so only the event is listed.
+ */
+export function cancelledOccurrences(events: EventRecord[], overrides: OverrideRecord[]): Occurrence[] {
+  const byId = new Map(events.map((e) => [e.id, e]));
+  const out: Occurrence[] = [];
+  for (const o of overrides) {
+    if (!o.cancelled || o.deleted_at !== null || o.purged_at !== null) continue;
+    const e = byId.get(o.event_id);
+    if (e === undefined || e.deleted_at !== null || e.purged_at !== null || !isRepeating(e)) continue;
+    const found = occurrences(e, overrides, o.occurrence_date, o.occurrence_date)[0];
+    if (found?.cancelled) out.push(found);
+  }
+  return out.sort((a, b) => (a.occurrenceDate < b.occurrenceDate ? -1 : a.occurrenceDate > b.occurrenceDate ? 1 : a.event.id < b.event.id ? -1 : 1));
+}
+
 export function TrashSection({ services }: { services: Services }) {
   const { repo, engine } = services;
   const todos = useLiveRecords(repo, engine, 'todos', { trashed: true });
   const events = useLiveRecords(repo, engine, 'events', { trashed: true });
+  const liveEvents = useLiveRecords(repo, engine, 'events');
+  const overrides = useLiveRecords(repo, engine, 'event_overrides');
   const [error, setError] = useState<string | null>(null);
   const now = new Date();
 
@@ -50,6 +79,7 @@ export function TrashSection({ services }: { services: Services }) {
   });
   const todoRows = todos.map((r) => toRow(r, r.kind === 'goal')).sort(byNewest);
   const eventRows = events.map((r) => toRow(r, false)).sort(byNewest);
+  const occurrenceRows = cancelledOccurrences(liveEvents, overrides);
 
   async function restore(t: TableName, id: string) {
     try {
@@ -58,6 +88,16 @@ export function TrashSection({ services }: { services: Services }) {
     } catch (e) {
       console.error('Restore failed', e);
       setError(e instanceof PurgedRecordError ? '已被永久清除' : writeErrorMessage(e));
+    }
+  }
+
+  async function restoreOne(o: Occurrence) {
+    try {
+      await restoreOccurrence(repo, o);
+      setError(null);
+    } catch (e) {
+      console.error('Restore failed', e);
+      setError(writeErrorMessage(e));
     }
   }
 
@@ -70,12 +110,23 @@ export function TrashSection({ services }: { services: Services }) {
           {error}
         </p>
       )}
-      {todoRows.length === 0 && eventRows.length === 0 ? (
+      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 ? (
         <p className="muted">回收站是空的</p>
       ) : (
         <>
           <TrashGroup label="待办" t="todos" rows={todoRows} now={now} onRestore={restore} />
-          <TrashGroup label="日历" t="events" rows={eventRows} now={now} onRestore={restore} />
+          <TrashGroup label="日历" t="events" rows={eventRows} now={now} onRestore={restore}>
+            {occurrenceRows.map((o) => (
+              <li key={`${o.event.id}/${o.occurrenceDate}`}>
+                <div className="trash-main">
+                  <span data-testid="trash-occurrence-title">{`${o.title || '无标题'} · ${localDateText(o.occurrenceDate)}（仅这一次）`}</span>
+                </div>
+                <button type="button" className="restore" onClick={() => void restoreOne(o)}>
+                  恢复
+                </button>
+              </li>
+            ))}
+          </TrashGroup>
         </>
       )}
     </div>
@@ -88,14 +139,17 @@ function TrashGroup({
   rows,
   now,
   onRestore,
+  children,
 }: {
   label: string;
   t: TableName;
   rows: Row[];
   now: Date;
   onRestore: (t: TableName, id: string) => Promise<void>;
+  /** More rows after the records, already rendered as `li`s. */
+  children?: ReactNode[];
 }) {
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && (children === undefined || children.length === 0)) return null;
   return (
     <section>
       <h4>{label}</h4>
@@ -116,6 +170,7 @@ function TrashGroup({
             </li>
           );
         })}
+        {children}
       </ul>
     </section>
   );
