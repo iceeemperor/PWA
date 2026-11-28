@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
+import { occurrences, type Occurrence } from '../../src/calendar/expand';
+import { setOccurrence } from '../../src/calendar/occurrence-writes';
 import { LocalWriteError } from '../../src/data/repo';
+import type { EventRecord } from '../../src/domain/types';
 import { EventEditor } from '../../src/ui/EventEditor';
 import { createTestServices } from '../helpers/ui-services';
 
 let repo: Services['repo'];
+let db: Services['db'];
 let close: ReturnType<typeof vi.fn<() => void>>;
 
 beforeEach(async () => {
-  repo = (await createTestServices()).repo;
+  const s = await createTestServices();
+  repo = s.repo;
+  db = s.db;
   close = vi.fn<() => void>();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -149,9 +155,9 @@ it('a new event has no 删除', () => {
   expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
 });
 
-it('has no repeat option in stage 2', () => {
+it('a new event does not repeat by default', () => {
   open();
-  expect(screen.queryByText(/重复/)).toBeNull();
+  expect(screen.getByLabelText('重复')).toHaveDisplayValue('不重复');
 });
 
 it('saving only a title change does not overwrite a done change made underneath', async () => {
@@ -210,4 +216,258 @@ it('two quick submits create exactly one event', async () => {
   fireEvent.submit(form);
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(await repo.list('events')).toHaveLength(1);
+});
+
+// --- Stage 3: repeat settings and the 仅这一次 / 全部 scope ---
+
+const WEEKLY_MO = 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO';
+/** A weekly Monday 09:00–10:00 event from Monday 2026-11-23, in the device zone. */
+const weekly = () =>
+  repo.create('events', { title: '例会', all_day: false, starts_at: '2026-11-23T09:00', ends_at: '2026-11-23T10:00', tz: 'Asia/Shanghai', rrule: WEEKLY_MO });
+const occurrenceOn = async (e: EventRecord, date: string): Promise<Occurrence> => {
+  const [o] = occurrences(e, await repo.list('event_overrides'), date, date);
+  return o;
+};
+const openOccurrence = (e: EventRecord, o: Occurrence) => render(<EventEditor repo={repo} initial={e} occurrence={o} onClose={close} />);
+const retitle = async (t: string) => {
+  const input = screen.getByLabelText('标题');
+  await userEvent.clear(input);
+  await userEvent.type(input, t);
+};
+const scope = (name: '修改范围' | '删除范围') => screen.getByRole('dialog', { name });
+const choose = (name: '修改范围' | '删除范围', button: string) => userEvent.click(within(scope(name)).getByRole('button', { name: button }));
+
+it('sets a weekly rule on Monday and Wednesday, every 2 weeks, ending after 10 times', async () => {
+  open(); // 2026-11-24 is a Tuesday
+  await userEvent.type(screen.getByLabelText('标题'), '游泳');
+  await userEvent.selectOptions(screen.getByLabelText('重复'), '每周');
+  setValue('重复间隔', '2');
+  await userEvent.click(screen.getByRole('button', { name: '二' }));
+  await userEvent.click(screen.getByRole('button', { name: '一' }));
+  await userEvent.click(screen.getByRole('button', { name: '三' }));
+  await userEvent.selectOptions(screen.getByLabelText('结束'), '共几次');
+  setValue('次数', '10');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(await repo.list('events')).toMatchObject([{ title: '游泳', rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=10' }]);
+});
+
+it('a weekly rule needs at least one weekday', async () => {
+  open();
+  await userEvent.type(screen.getByLabelText('标题'), '游泳');
+  await userEvent.selectOptions(screen.getByLabelText('重复'), '每周');
+  await userEvent.click(screen.getByRole('button', { name: '二' }));
+  await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent('请至少选一天');
+  expect(close).not.toHaveBeenCalled();
+  expect(await repo.list('events')).toEqual([]);
+});
+
+it('a repeat rule the start date does not allow says 重复设置有误', async () => {
+  open();
+  await userEvent.type(screen.getByLabelText('标题'), '游泳');
+  await userEvent.selectOptions(screen.getByLabelText('重复'), '每天');
+  await userEvent.selectOptions(screen.getByLabelText('结束'), '到某天');
+  setValue('最后一天', '2026-11-01');
+  await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent('重复设置有误');
+  expect(await repo.list('events')).toEqual([]);
+});
+
+it('editing an event that already repeats keeps its rule when only the title changes', async () => {
+  const e = await weekly();
+  const spy = vi.spyOn(repo, 'update');
+  const { unmount } = open(e);
+  expect(screen.getByLabelText('重复')).toHaveDisplayValue('每周');
+  expect(screen.getByRole('button', { name: '一' })).toHaveAttribute('aria-pressed', 'true');
+  await retitle('周会');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(spy.mock.calls[0][2]).toEqual({ title: '周会' });
+  unmount();
+
+  // The same through an occurrence and 修改全部.
+  const now = (await repo.get('events', e.id))!;
+  openOccurrence(now, await occurrenceOn(now, '2026-11-30'));
+  await retitle('周例会');
+  await save();
+  await choose('修改范围', '修改全部');
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(spy.mock.calls[1][2]).toEqual({ title: '周例会' });
+  expect(await repo.list('events')).toMatchObject([{ title: '周例会', rrule: WEEKLY_MO }]);
+});
+
+it('changing the repeat settings puts the new rule in the patch; 不重复 clears it', async () => {
+  const e = await weekly();
+  const { unmount } = open(e);
+  await userEvent.click(screen.getByRole('button', { name: '五' }));
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(await repo.get('events', e.id)).toMatchObject({ rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,FR' });
+  unmount();
+  open((await repo.get('events', e.id))!);
+  await userEvent.selectOptions(screen.getByLabelText('重复'), '不重复');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(await repo.get('events', e.id)).toMatchObject({ rrule: null });
+});
+
+it('saving an occurrence asks 仅这一次 / 全部; 仅这一次 writes only the changed fields to the override', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  expect(screen.getByLabelText('开始日期')).toHaveValue('2026-11-30');
+  await retitle('例会（改）');
+  setValue('开始时间', '09:30');
+  await save();
+  const dialog = scope('修改范围');
+  expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['只改这一次', '修改全部', '取消']);
+  expect(close).not.toHaveBeenCalled();
+  await choose('修改范围', '只改这一次');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(await repo.list('event_overrides')).toMatchObject([
+    { event_id: e.id, occurrence_date: '2026-11-30', title: '例会（改）', starts_at: '2026-11-30T09:30', ends_at: null, note: null, cancelled: false },
+  ]);
+  expect(await repo.get('events', e.id)).toMatchObject({ title: '例会', starts_at: '2026-11-23T09:00', rrule: WEEKLY_MO });
+});
+
+it('仅这一次 refuses settings that belong to the whole series', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await userEvent.click(screen.getByLabelText('重要'));
+  await save();
+  await choose('修改范围', '只改这一次');
+  expect(await screen.findByRole('alert')).toHaveTextContent('这些设置只能修改全部');
+  expect(close).not.toHaveBeenCalled();
+  expect(await repo.list('event_overrides')).toEqual([]);
+  expect(await repo.get('events', e.id)).toMatchObject({ important: false });
+});
+
+it('全部 changes the event itself and keeps existing overrides', async () => {
+  const e = await weekly();
+  await setOccurrence(repo, await occurrenceOn(e, '2026-12-07'), { title: '只这次' });
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  setValue('开始时间', '10:00');
+  setValue('结束时间', '11:00');
+  await userEvent.click(screen.getByLabelText('重要'));
+  await save();
+  await choose('修改范围', '修改全部');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  // The series moves by the change, from its own first day: it does not jump to the occurrence's date.
+  expect(await repo.get('events', e.id)).toMatchObject({ starts_at: '2026-11-23T10:00', ends_at: '2026-11-23T11:00', important: true, rrule: WEEKLY_MO });
+  expect(await repo.list('event_overrides')).toMatchObject([{ occurrence_date: '2026-12-07', title: '只这次' }]);
+});
+
+it('取消 in the scope question writes nothing and keeps the form', async () => {
+  const e = await weekly();
+  const spy = vi.spyOn(repo, 'update');
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await retitle('x');
+  await save();
+  await choose('修改范围', '取消');
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(screen.getByLabelText('标题')).toHaveValue('x');
+  expect(close).not.toHaveBeenCalled();
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it('deleting an occurrence asks 仅删除这一次 / 删除整个重复事项', async () => {
+  const e = await weekly();
+  const { unmount } = openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await userEvent.click(screen.getByRole('button', { name: '删除' }));
+  expect(within(scope('删除范围')).getAllByRole('button').map((b) => b.textContent)).toEqual(['仅删除这一次', '删除整个重复事项', '取消']);
+  await choose('删除范围', '仅删除这一次');
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(await repo.list('event_overrides')).toMatchObject([{ occurrence_date: '2026-11-30', cancelled: true }]);
+  expect(await repo.list('events')).toHaveLength(1);
+  unmount();
+
+  openOccurrence(e, await occurrenceOn(e, '2026-12-07'));
+  await userEvent.click(screen.getByRole('button', { name: '删除' }));
+  await choose('删除范围', '删除整个重复事项');
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(await repo.list('events')).toEqual([]);
+  expect(await repo.list('events', { trashed: true })).toHaveLength(1);
+});
+
+it('a non-repeating event is saved and deleted without the scope question', async () => {
+  const e = await repo.create('events', { title: 'a', starts_at: '2026-11-24' });
+  const { unmount } = openOccurrence(e, await occurrenceOn(e, '2026-11-24'));
+  await retitle('b');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(await repo.get('events', e.id)).toMatchObject({ title: 'b' });
+  unmount();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-24'));
+  await userEvent.click(screen.getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(await repo.list('events')).toEqual([]);
+  expect(await repo.list('event_overrides')).toEqual([]);
+});
+
+it('已完成 on an occurrence writes that occurrence at once, without the scope question', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await userEvent.click(screen.getByLabelText('已完成'));
+  await waitFor(async () => expect(await repo.list('event_overrides')).toMatchObject([{ occurrence_date: '2026-11-30', done: true }]));
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(await repo.get('events', e.id)).toMatchObject({ done: false });
+  // Saving with nothing else changed writes nothing more and asks nothing.
+  const spy = vi.spyOn(repo, 'update');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it('an event whose tz is unknown on this device shows the notice and offers 改用本机时区', async () => {
+  const e = await repo.create('events', { title: 'a', all_day: false, starts_at: '2026-11-24T09:30', tz: 'Asia/Shanghai' });
+  await db.raw.put('events', { ...(await db.raw.get('events', e.id)), tz: 'Mars/Base' });
+  const stored = (await repo.get('events', e.id))!;
+  const { unmount } = open(stored);
+  expect(screen.getByText('这个事项的时区「Mars/Base」在这台设备上不可用')).toBeInTheDocument();
+  await retitle('b');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(await repo.get('events', e.id)).toMatchObject({ title: 'b', tz: 'Mars/Base' });
+  unmount();
+
+  open((await repo.get('events', e.id))!);
+  await userEvent.click(screen.getByRole('button', { name: '改用本机时区' }));
+  expect(screen.queryByText(/在这台设备上不可用/)).toBeNull();
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+  expect(await repo.get('events', e.id)).toMatchObject({ starts_at: '2026-11-24T09:30', tz: 'Asia/Shanghai' });
+});
+
+it('the scope dialog is keyboard-usable and traps focus like the editor', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await retitle('周会');
+  const saveButton = screen.getByRole('button', { name: '保存' });
+  saveButton.focus();
+  await userEvent.keyboard('{Enter}');
+  const dialog = scope('修改范围');
+  expect(dialog).toHaveAttribute('aria-modal', 'true');
+  const [once, all, cancel] = within(dialog).getAllByRole('button');
+  expect(once).toHaveFocus();
+  await userEvent.tab();
+  expect(all).toHaveFocus();
+  await userEvent.tab();
+  expect(cancel).toHaveFocus();
+  await userEvent.tab();
+  expect(once).toHaveFocus();
+  await userEvent.tab({ shift: true });
+  expect(cancel).toHaveFocus();
+  // Escape closes only the question, and focus goes back to 保存.
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(saveButton).toHaveFocus();
+  // Choosing by keyboard works.
+  await userEvent.keyboard('{Enter}');
+  await userEvent.tab();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(await repo.get('events', e.id)).toMatchObject({ title: '周会' });
 });

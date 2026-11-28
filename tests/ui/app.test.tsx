@@ -278,4 +278,15 @@ describe('Shell: calendar navigation (Task 8)', () => {
     await userEvent.click(await screen.findByRole('button', { name: /体检/ }));
     expect(screen.getByLabelText('标题')).toHaveValue('体检');
   });
+
+  it('opening one occurrence of a repeating event edits that occurrence and asks the scope on save', async () => {
+    await repo.create('events', { title: '晨跑', starts_at: '2026-11-16', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    renderShell();
+    await userEvent.click(screen.getByRole('button', { name: '日历' }));
+    await userEvent.click(await screen.findByRole('button', { name: /晨跑/ }));
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-11-23');
+    await userEvent.type(screen.getByLabelText('标题'), '！');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(screen.getByRole('dialog', { name: '修改范围' })).toBeInTheDocument();
+  });
 });

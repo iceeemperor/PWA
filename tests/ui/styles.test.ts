@@ -63,3 +63,11 @@ it('long city names wrap in the weather settings instead of widening the card', 
   const result = ruleBody(css, '.weather-settings .weather-results button');
   expect(result).toMatch(/overflow-wrap:\s*anywhere/);
 });
+
+it('the repeat settings wrap at 360px and every new control in the event editor is a 44px target', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  for (const sel of ['.weekday-buttons', '.repeat-interval', '.zone-notice']) expect(ruleBody(css, sel), sel).toMatch(/flex-wrap:\s*wrap/);
+  for (const sel of ['.event-editor button', '.weekday-buttons button', '.scope-dialog button']) expect(px(ruleBody(css, sel), 'min-height'), sel).toBeGreaterThanOrEqual(44);
+  expect(px(ruleBody(css, '.weekday-buttons button'), 'min-width')).toBeGreaterThanOrEqual(44);
+  expect(px(ruleBody(css, ".event-editor input[type='number']"), 'min-height')).toBeGreaterThanOrEqual(44);
+});

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
+import type { Occurrence } from '../calendar/expand';
 import type { EventRecord } from '../domain/types';
 import type { Services } from '../app/services';
 import { CalendarPage } from './CalendarPage';
@@ -36,7 +37,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const { repo, engine, auth } = services;
   const [tab, setTab] = useState<Tab>('todos');
   const [day, setDay] = useState(today);
-  const [editing, setEditing] = useState<EventRecord | { date: string } | null>(null);
+  // What the event editor shows: a new event's day, an event, or one occurrence of a repeating event.
+  const [editing, setEditing] = useState<{ initial: EventRecord | { date: string }; occurrence?: Occurrence } | null>(null);
   const { status } = useSyncStatus(repo, engine);
   const signingOut = useRef(false);
   const [signOutBusy, setSignOutBusy] = useState(false);
@@ -103,10 +105,25 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
             />
           )}
           {tab === 'calendar' && (
-            <CalendarPage services={services} day={day} onDayChange={setDay} onNewEvent={(date) => setEditing({ date })} onOpenEvent={setEditing} />
+            <CalendarPage
+              services={services}
+              day={day}
+              onDayChange={setDay}
+              onNewEvent={(date) => setEditing({ initial: { date } })}
+              onOpenEvent={(e) => setEditing({ initial: e })}
+              onOpenOccurrence={(o) => setEditing({ initial: o.event, occurrence: o })}
+            />
           )}
           {tab === 'settings' && <Settings services={services} />}
-          {editing && <EventEditor key={'id' in editing ? editing.id : editing.date} repo={repo} initial={editing} onClose={() => setEditing(null)} />}
+          {editing && (
+            <EventEditor
+              key={'id' in editing.initial ? `${editing.initial.id}/${editing.occurrence?.occurrenceDate ?? ''}` : editing.initial.date}
+              repo={repo}
+              initial={editing.initial}
+              occurrence={editing.occurrence}
+              onClose={() => setEditing(null)}
+            />
+          )}
         </main>
       </div>
     </div>

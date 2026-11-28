@@ -1024,6 +1024,101 @@ textarea:focus-visible {
   accent-color: var(--brand);
 }
 
+.event-editor button {
+  min-height: 44px;
+}
+
+.event-editor select,
+.event-editor input[type='number'] {
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--card);
+  /* 16px keeps iOS Safari from zooming into the field. */
+  font-size: 16px;
+}
+
+/* Repeat settings: every row wraps at 360px. */
+.repeat-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.repeat-interval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-end;
+}
+
+.repeat-interval input[type='number'] {
+  width: 72px;
+}
+
+.weekday-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weekday-buttons button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+.weekday-buttons button[aria-pressed='true'] {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.zone-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.zone-notice p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The 仅这一次 / 全部 question, over the editor. */
+.scope-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.scope-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 320px;
+  min-width: 0;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.scope-dialog button {
+  min-height: 44px;
+}
+
 /* Trash (Settings): each row keeps a 44px restore button. */
 .trash-list {
   list-style: none;
