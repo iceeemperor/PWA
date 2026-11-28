@@ -1,0 +1,110 @@
+// Writes for one occurrence of a repeating event (spec 5.1.1, plan decisions 3 and 4). An occurrence's exception
+// ("override") has an id derived from (event, date), so two devices that both write it offline write the same row
+// and the server merges them, instead of making two rows.
+
+import { InvalidRecordError, PurgedRecordError, RecordExistsError, TrashedRecordError, type Repo } from '../data/repo';
+import type { OverrideFields, OverrideRecord } from '../domain/types';
+import { isRepeating, type Occurrence } from './expand';
+
+/** Fixed namespace for override ids. Never change it: every stored id depends on it. */
+const OVERRIDE_NAMESPACE = '5c0b6c5e-6f0d-4a53-9a5e-3e3f4a7d1c21';
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** RFC 4122 UUID version 5 (SHA-1) of `name` under `namespace`, lowercase. */
+export async function uuidV5(namespace: string, name: string): Promise<string> {
+  const ns = new Uint8Array(16);
+  const digits = namespace.replaceAll('-', '');
+  for (let i = 0; i < 16; i++) ns[i] = parseInt(digits.slice(i * 2, i * 2 + 2), 16);
+  const text = new TextEncoder().encode(name);
+  const input = new Uint8Array(16 + text.length);
+  input.set(ns, 0);
+  input.set(text, 16);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-1', input)).slice(0, 16);
+  h[6] = (h[6] & 0x0f) | 0x50;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  const s = hex(h);
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+}
+
+/** The override id for one occurrence: stable, lowercase, and the same on every device. */
+export function overrideId(eventId: string, occurrenceDate: string): Promise<string> {
+  return uuidV5(OVERRIDE_NAMESPACE, `${eventId.toLowerCase()}/${occurrenceDate}`);
+}
+
+type Patch = Partial<Pick<OverrideFields, 'done' | 'cancelled' | 'title' | 'starts_at' | 'ends_at' | 'note'>>;
+
+const MINUTE = 60_000;
+const DAY = 86_400_000;
+const LOCAL = /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2}))?$/;
+const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+
+function floating(s: string): number | null {
+  const m = LOCAL.exec(s);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0) : null;
+}
+function local(t: number, allDay: boolean): string {
+  const d = new Date(t);
+  const date = `${pad(d.getUTCFullYear(), 4)}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  return allDay ? date : `${date}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+/** The start and end this occurrence has when no override moves it: the event's own times on the occurrence's date. */
+function defaultTimes(o: Occurrence): { starts_at: string | null; ends_at: string | null } {
+  const e = o.event;
+  const start = floating(e.starts_at);
+  if (start === null) return { starts_at: null, ends_at: null };
+  const date = floating(o.occurrenceDate);
+  if (date === null) return { starts_at: null, ends_at: null };
+  const timeOfDay = e.all_day ? 0 : start % DAY;
+  const s = date + timeOfDay;
+  const end = e.ends_at === null ? null : floating(e.ends_at);
+  const length = end === null ? null : e.all_day ? Math.round((end - start) / DAY) * DAY : Math.round((end - start) / MINUTE) * MINUTE;
+  return { starts_at: local(s, e.all_day), ends_at: length === null ? null : local(s + length, e.all_day) };
+}
+
+/**
+ * Sets fields of one occurrence, creating its override (with the deterministic id) if it has none. Only the patch's
+ * keys are written, so two devices changing different fields both survive. A nullable field whose value equals the
+ * occurrence's default is stored as null ("no exception here"). Throws when the event does not repeat (the override
+ * would be ignored) or when the event is trashed or purged here. If the override itself is purged or trashed, the
+ * event is gone too, and nothing is written.
+ */
+export async function setOccurrence(repo: Repo, o: Occurrence, patch: Patch): Promise<void> {
+  if (!isRepeating(o.event)) throw new InvalidRecordError('not a repeating event');
+  const eventId = o.event.id.toLowerCase();
+  const parent = await repo.get('events', eventId);
+  if (parent === undefined) throw new PurgedRecordError(`The event ${eventId} was purged`);
+  if (parent.deleted_at !== null) throw new TrashedRecordError(`The event ${eventId} is in the trash`);
+
+  const defaults = { title: o.event.title, note: o.event.note, ...defaultTimes(o) };
+  const fields: Patch = {};
+  for (const key of Object.keys(patch) as (keyof Patch)[]) {
+    const v = patch[key];
+    if (v === undefined) continue;
+    const isDefault = key !== 'done' && key !== 'cancelled' && v === defaults[key];
+    (fields as Record<string, unknown>)[key] = isDefault ? null : v;
+  }
+
+  const id = await overrideId(eventId, o.occurrenceDate);
+  const apply = async (existing: OverrideRecord): Promise<void> => {
+    if (existing.deleted_at !== null) return; // never trashed on its own, so its event is gone
+    await repo.update('event_overrides', id, fields);
+  };
+
+  const existing = await repo.get('event_overrides', id);
+  if (existing !== undefined) return apply(existing);
+  try {
+    await repo.create('event_overrides', { event_id: eventId, occurrence_date: o.occurrenceDate, ...fields }, { id });
+  } catch (e) {
+    if (!(e instanceof RecordExistsError)) throw e;
+    // Either a tombstone (the event is gone: nothing to do) or one written just now.
+    const now = await repo.get('event_overrides', id);
+    if (now !== undefined) return apply(now);
+  }
+}
+
+/** Undoes a cancel and every moved or renamed field of one occurrence. `done` keeps its value: undoing a cancel is not undoing done (plan decision 3). */
+export async function restoreOccurrence(repo: Repo, o: Occurrence): Promise<void> {
+  await setOccurrence(repo, o, { cancelled: false, title: null, starts_at: null, ends_at: null, note: null });
+}

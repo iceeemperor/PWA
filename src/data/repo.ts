@@ -83,7 +83,7 @@ const GIVEN_ID_TABLES: readonly TableName[] = ['event_overrides'];
 export interface CreateOptions {
   /**
    * The new record's id instead of a fresh one; event_overrides only (any other table throws). It must be a UUID and
-   * not already be in the local database (RecordExistsError): turning an existing override into the wanted one is
+   * not already be in the local database (RecordExistsError), and must be lowercase: turning an existing override into the wanted one is
    * the caller's update.
    */
   id?: string;
@@ -244,8 +244,11 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       if (o?.id !== undefined) {
         if (!GIVEN_ID_TABLES.includes(t)) throw new Error(`A given id is not allowed for ${t}`);
         if (typeof o.id !== 'string' || !isUuid(o.id)) throw new InvalidRecordError('id must be a UUID');
+        // Ids are compared as text everywhere, so there is one spelling: lowercase.
+        if (o.id !== o.id.toLowerCase()) throw new InvalidRecordError('id must be lowercase');
       }
-      const content = { ...SPECS[t].defaults(), ...contentOf(t, f) };
+      const given = contentOf(t, f);
+      const content = { ...SPECS[t].defaults(), ...given };
       SPECS[t].validate(content);
       const id = o?.id ?? makeId();
       const ts = now().toISOString();
@@ -265,7 +268,10 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
           throw new RecordExistsError(`A ${t} record with id ${id} already exists`);
         }
         await store.add(record);
-        await enqueue(tx, t, id, 'insert', null, { ...content, created_at: ts });
+        // An override with a chosen id may meet the same override from another device on the server, where an insert
+        // of an existing id writes only the columns it carries. So it carries only what the caller set: the other
+        // device's fields survive, and a fresh insert takes the column defaults, the same values as the local record.
+        await enqueue(tx, t, id, 'insert', null, { ...(o?.id !== undefined ? given : content), created_at: ts });
         return { result: typed<T>(record), changed: true };
       });
     },

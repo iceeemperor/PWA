@@ -256,13 +256,14 @@ describe('Settings: edges', () => {
   });
 
   it('passes the restore-purged choice, groups skips by reason and syncs after importing', async () => {
-    cloud.importBackup.mockResolvedValue({ added: 0, restored: 0, skipped: { exists: 3, purged: 1 } });
+    cloud.importBackup.mockResolvedValue({ added: 0, restored: 0, skipped: { exists: 3, purged: 1, purged_parent: 2 } });
     renderSettings();
     await choose('同时找回已被永久清除的记录');
     await pickFile(goodFile());
-    expect(await screen.findByText(/新增 0 条，找回 0 条，跳过 4 条/)).toBeInTheDocument();
+    expect(await screen.findByText(/新增 0 条，找回 0 条，跳过 6 条/)).toBeInTheDocument();
     expect(screen.getByText(/已存在 3 条/)).toBeInTheDocument();
     expect(screen.getByText(/已被永久清除 1 条/)).toBeInTheDocument();
+    expect(screen.getByText(/所属事项已被永久清除 2 条/)).toBeInTheDocument();
     expect(cloud.importBackup).toHaveBeenCalledWith(expect.anything(), true);
     await waitFor(() => expect(engine.sync).toHaveBeenCalled());
   });

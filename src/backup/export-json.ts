@@ -27,5 +27,10 @@ export async function buildBackup(db: LocalDb, now: () => Date = () => new Date(
       });
   }
 
+  // An override whose event is not in the file could never be imported (the server accepts the orphan, the file check
+  // refuses it), so it is left out. The file's events are the live and trashed ones; tombstones are not exported.
+  const eventIds = new Set(tables.events.map((r) => r.id));
+  tables.event_overrides = tables.event_overrides.filter((r) => eventIds.has(r.event_id));
+
   return { format: BACKUP_FORMAT, version: BACKUP_VERSION, exported_at: now().toISOString(), tables };
 }

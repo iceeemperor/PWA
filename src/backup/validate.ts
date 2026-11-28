@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isStorableText, isCalendarDate, isCreatedAt, isNonBlank } from '../data/validate-fields';
 import { validateEventFields } from '../data/validate-event-fields';
+import { validateOverrideFields } from '../data/validate-override-fields';
 import { isUuid } from '../domain/ids';
 import {
   BACKUP_FORMAT,
@@ -9,16 +10,21 @@ import {
   type BackupFile,
   type BackupTableKey,
   type EventFields,
+  type OverrideFields,
 } from '../domain/types';
 
 export type ValidationResult = { ok: true; backup: BackupFile } | { ok: false; errors: string[] };
 
 export const MAX_VALIDATION_ERRORS = 20;
 
-/** child table -> { column -> parent table }. Empty in stage 1; stage 3 adds event_overrides. */
-export const REFERENCES: Record<string, Record<string, string>> = {};
+/**
+ * child table -> { column -> parent table }. Checked within the file only, and only when the file has rows of the
+ * parent table: a file with overrides and no events may belong to events the cloud already holds, and the server's
+ * import_backup checks that half.
+ */
+export const REFERENCES: Record<string, Record<string, string>> = { event_overrides: { event_id: 'events' } };
 
-const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'events'];
+const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'events', 'event_overrides'];
 
 const datetime = z.iso.datetime({ offset: true });
 
@@ -68,7 +74,30 @@ const eventSchema = z
     }
   });
 
-const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, events: eventSchema };
+// An override row: the common fields, then every OverrideFields key, through the Repo's validator.
+const OVERRIDE_KEYS = ['event_id', 'occurrence_date', 'done', 'cancelled', 'title', 'starts_at', 'ends_at', 'note'] as const satisfies readonly (keyof OverrideFields)[];
+const overrideSchema = z
+  .strictObject({
+    id: z.string().refine(isUuid, 'must be a UUID'),
+    created_at: datetime.refine(isCreatedAt, 'must lie between the years 2000 and 9999'),
+    updated_at: datetime,
+    deleted_at: datetime.nullable(),
+    ...(Object.fromEntries(OVERRIDE_KEYS.map((k) => [k, z.unknown()])) as Record<(typeof OVERRIDE_KEYS)[number], z.ZodUnknown>),
+  })
+  .superRefine((row, ctx) => {
+    const missing = OVERRIDE_KEYS.filter((k) => !Object.hasOwn(row, k));
+    if (missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `missing field(s) ${missing.join(', ')}` });
+      return;
+    }
+    try {
+      validateOverrideFields(row as unknown as OverrideFields);
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', message: e instanceof Error ? e.message : 'is not a valid override' });
+    }
+  });
+
+const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, events: eventSchema, event_overrides: overrideSchema };
 
 /** Key names come from the file: long ones are cut so an error message stays readable. */
 const MAX_KEY_IN_MESSAGE = 40;
@@ -159,6 +188,7 @@ function validate(input: unknown): ValidationResult {
     const rows = clean[child as BackupTableKey] ?? [];
     rows.forEach((row, i) => {
       for (const [col, parent] of Object.entries(cols)) {
+        if (!ids[parent] || ids[parent].size === 0) continue;
         const v = row[col];
         if (typeof v !== 'string' || !ids[parent]?.has(v)) {
           push(`${child}[${i}].${col}: refers to a ${parent} record that is not in the file.`);

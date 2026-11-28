@@ -97,4 +97,39 @@ describe('buildBackup', () => {
     expect(before).toHaveProperty('user_id');
     expect(before).toHaveProperty('rev');
   });
+
+  describe('event_overrides', () => {
+    const REPEAT = { title: 'Standup', starts_at: '2026-12-01', rrule: 'FREQ=DAILY;INTERVAL=1' };
+    it('exports overrides of exported events, trashed events included, stripped of server fields', async () => {
+      const e = await repo.create('events', REPEAT);
+      const trashed = await repo.create('events', REPEAT);
+      await repo.remove('events', trashed.id);
+      const o1 = await repo.create('event_overrides', { event_id: e.id, occurrence_date: '2026-12-02', done: true });
+      const o2 = await repo.create('event_overrides', { event_id: trashed.id, occurrence_date: '2026-12-02' });
+      const f = await buildBackup(db);
+      expect(f.tables.event_overrides.map((r) => r.id).sort()).toEqual([o1.id, o2.id].sort());
+      for (const r of f.tables.event_overrides) for (const k of ['user_id', 'rev', 'purged_at']) expect(r).not.toHaveProperty(k);
+      expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
+    });
+    it('drops an orphan override: its event is purged or missing locally', async () => {
+      const e = await repo.create('events', REPEAT);
+      const kept = await repo.create('event_overrides', { event_id: e.id, occurrence_date: '2026-12-02' });
+      const gone = await repo.create('events', REPEAT);
+      const orphanOfPurged = await repo.create('event_overrides', { event_id: gone.id, occurrence_date: '2026-12-02' });
+      await db.raw.put('events', { ...(await db.raw.get('events', gone.id)), purged_at: '2026-12-05T00:00:00.000Z' });
+      const missing = await repo.create('event_overrides', { event_id: '99999999-9999-4999-8999-999999999999', occurrence_date: '2026-12-02' });
+      const f = await buildBackup(db);
+      const ids = f.tables.event_overrides.map((r) => r.id);
+      expect(ids).toEqual([kept.id]);
+      expect(ids).not.toContain(orphanOfPurged.id);
+      expect(ids).not.toContain(missing.id);
+      expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
+    });
+    it('leaves out an override tombstone', async () => {
+      const e = await repo.create('events', REPEAT);
+      const o = await repo.create('event_overrides', { event_id: e.id, occurrence_date: '2026-12-02' });
+      await db.raw.put('event_overrides', { ...(await db.raw.get('event_overrides', o.id)), purged_at: '2026-12-05T00:00:00.000Z' });
+      expect((await buildBackup(db)).tables.event_overrides).toEqual([]);
+    });
+  });
 });

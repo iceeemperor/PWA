@@ -75,6 +75,30 @@ describe('importBackup: the brief', () => {
     expect(tables.events.map((r) => r.id).sort()).toEqual([ev.id, gone.id].sort());
     expect(tables).toEqual(await exportable(a));
   });
+  it('round trip with overrides: the repeating event and its exceptions come back identical', async () => {
+    const a = await device('a', cloudA);
+    const ev = await a.repo.create('events', { title: 'Standup', starts_at: '2026-12-01', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    await a.repo.create('event_overrides', { event_id: ev.id, occurrence_date: '2026-12-02', done: true, title: 'Retro' });
+    await a.engine.sync();
+    const text = JSON.stringify(await buildBackup(a.db));
+    expect(await importBackup(cloudB, text, { restorePurged: false })).toMatchObject({ ok: true, summary: { added: 2 } });
+    const c = await device('c', cloudB); await c.engine.sync();
+    const tables = await exportable(c);
+    expect(tables.event_overrides).toHaveLength(1);
+    expect(tables).toEqual(await exportable(a));
+  });
+  it('a file whose override has no event in the file and none in the cloud is rejected', async () => {
+    const a = await device('a', cloudA);
+    const ev = await a.repo.create('events', { title: 'Standup', starts_at: '2026-12-01', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    await a.repo.create('event_overrides', { event_id: ev.id, occurrence_date: '2026-12-02', done: true });
+    await a.engine.sync();
+    const file = await buildBackup(a.db);
+    const onlyOverrides = JSON.stringify({ ...file, tables: { ...file.tables, events: [] } });
+    // Passes the file check (it has no events to compare with), then the server refuses it.
+    await expect(importBackup(cloudB, onlyOverrides, { restorePurged: false })).rejects.toBeTruthy();
+    const c = await device('c', cloudB); await c.engine.sync();
+    expect((await exportable(c)).event_overrides).toEqual([]);
+  });
   it('importing the same file twice skips everything the second time', async () => {
     const { text } = await exportFromA();
     await importBackup(cloudB, text, { restorePurged: false }); const r = await importBackup(cloudB, text, { restorePurged: false });

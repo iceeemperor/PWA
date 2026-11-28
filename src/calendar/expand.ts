@@ -83,6 +83,20 @@ function expand(r: Recurrence, start: number, from: number, to: number): number[
   return rule.between(new Date(from), new Date(to + DAY - 1000), true).map((d) => d.getTime());
 }
 
+/** The event's rule when it is a valid repeating one (parseable, and fine for its start date), else null. */
+function repeatingRule(e: EventRecord): Recurrence | null {
+  if (typeof e.rrule !== 'string') return null;
+  const start = floating(e.starts_at);
+  const rule = parseRecurrence(e.rrule);
+  if (start === null || rule === null || recurrenceProblem(rule, dateOf(start)) !== null) return null;
+  return rule;
+}
+
+/** True when the event repeats: `occurrences` expands it, and an override of one of its dates can apply. */
+export function isRepeating(e: EventRecord): boolean {
+  return repeatingRule(e) !== null;
+}
+
 /**
  * Every occurrence of `e` whose original date is in [from, to] (inclusive `YYYY-MM-DD`), cancelled ones
  * included and flagged, sorted by original date. A non-repeating event, or one whose rule is unparseable
@@ -106,8 +120,8 @@ function occurrencesUnsafe(e: EventRecord, overrides: OverrideLike[], from: stri
   // Duration in whole days (all-day) or minutes (timed); null when the event has no (valid) end.
   const length = end === null ? null : allDay ? Math.round((end - start) / DAY) * DAY : Math.round((end - start) / MINUTE) * MINUTE;
 
-  const rule = e.rrule === null ? null : parseRecurrence(e.rrule);
-  if (rule === null || recurrenceProblem(rule, startDate) !== null) {
+  const rule = repeatingRule(e);
+  if (rule === null) {
     if (startDate < from || startDate > to) return [];
     return [{
       event: e, occurrenceDate: startDate, starts_at: e.starts_at, ends_at: e.ends_at, title: e.title, note: e.note,

@@ -343,7 +343,6 @@ describe('event field rules agree: validateEventFields, backup validator and pus
 
 // Event overrides (stage 3): whole records against a valid override, one rule broken (or kept) per case. The columns:
 // the Repo's validator (validateOverrideFields) and push_change, insert and update.
-// Task 4 adds the backup column (validateBackup still refuses every event_overrides row until then).
 type OverrideCase = [name: string, over: Row, ok: boolean];
 const goodOverride = (over: Row): Row => ({
   event_id: randomUUID(), occurrence_date: '2026-12-01', done: false, cancelled: false, title: null, starts_at: null, ends_at: null, note: null,
@@ -401,6 +400,14 @@ const OVERRIDE_CLIENT_ONLY_REFUSALS: [name: string, over: Row][] = [
   ['start and end in different forms', { starts_at: '2026-12-01', ends_at: '2026-12-01T10:00' }],
 ];
 
+// A backup holding one override and no events: the file-only reference check has nothing to compare with.
+function overrideBackupAccepts(over: Row): boolean {
+  const row = {
+    id: randomUUID(), created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null, ...goodOverride(over),
+  };
+  return validateBackup({ format: 'productivity-app-export', version: 1, exported_at: '2026-11-05T12:00:00.000Z', tables: { event_overrides: [row] } }).ok;
+}
+
 function overrideClientAccepts(over: Row): boolean {
   try {
     validateOverrideFields(goodOverride(over) as never);
@@ -442,14 +449,14 @@ async function overrideUpdateAccepts(over: Row): Promise<boolean> {
 describe('event override field rules agree: validateOverrideFields and push_change (stage 3)', () => {
   it.each(OVERRIDE_CASES.map((c) => [`${c[0]} → ${c[2] ? 'ok' : 'refused'}`, c] as const))('%s', async (_n, [, over, ok]) => {
     expect(overrideClientAccepts(over), 'validateOverrideFields').toBe(ok);
-    // Task 4 adds the backup column
+    expect(overrideBackupAccepts(over), 'validateBackup').toBe(ok);
     expect(await overridePushAccepts(over), 'push_change insert').toBe(ok);
     expect(await overrideUpdateAccepts(over), 'push_change update').toBe(ok);
   });
 
   it.each(OVERRIDE_CLIENT_ONLY_REFUSALS)('expected exception: %s is refused by the client, accepted by the server', async (_n, over) => {
     expect(overrideClientAccepts(over), 'validateOverrideFields').toBe(false);
-    // Task 4 adds the backup column
+    expect(overrideBackupAccepts(over), 'validateBackup').toBe(false);
     expect(await overridePushAccepts(over), 'push_change insert').toBe(true);
     expect(await overrideUpdateAccepts(over), 'push_change update').toBe(true);
   });

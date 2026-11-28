@@ -44,6 +44,13 @@ const event = (over: Record<string, unknown> = {}): Record<string, unknown> => (
 const timedEvent = (over: Record<string, unknown> = {}) => event({ all_day: false, starts_at: '2026-11-23T09:00', tz: 'Asia/Shanghai', ...over });
 const withEvents = (events: unknown[]) => ({ ...withTodos([]), tables: { ...withTodos([]).tables, events } });
 const withEvent = (over: Record<string, unknown>) => withEvents([event(over)]);
+const override = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: crypto.randomUUID(), event_id: crypto.randomUUID(), occurrence_date: '2026-12-01', done: false, cancelled: false,
+  title: null, starts_at: null, ends_at: null, note: null,
+  created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null,
+  ...over,
+});
+const withOverrides = (events: unknown[], overrides: unknown[]) => ({ ...withTodos([]), tables: { ...withTodos([]).tables, events, event_overrides: overrides } });
 const valid = () => withTodos([todo()]);
 const withTodo = (over: Record<string, unknown>) => withTodos([todo(over)]);
 const errorsOf = (r: ReturnType<typeof validateBackup>) => (r.ok ? [] : r.errors);
@@ -72,16 +79,14 @@ describe('validateBackup', () => {
     expect(validateBackup(withTodos([t, t]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
   });
   it('rejects tables that have rows but are not supported yet, and accepts empty ones', () => {
-    expect(validateBackup({ ...valid(), tables: { ...valid().tables, event_overrides: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup({ ...valid(), tables: { ...valid().tables, notes: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup({ ...valid(), tables: { ...valid().tables, journal: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup(valid())).toMatchObject({ ok: true });
   });
-  it('accepts a file with events, keeping them, and still rejects rows in event_overrides, notes and journal', () => {
+  it('accepts a file with events, keeping them, and still rejects rows in notes and journal', () => {
     const r = validateBackup(withEvents([event(), timedEvent({ ends_at: '2026-11-23T10:00', deleted_at: '2026-11-06T10:00:00.000Z' })]));
     expect(r).toMatchObject({ ok: true });
     if (r.ok) expect(r.backup.tables.events).toHaveLength(2);
-    expect(validateBackup({ ...withEvents([event()]), tables: { ...withEvents([event()]).tables, event_overrides: [{}] } })).toMatchObject({ ok: false });
   });
   it('rejects an event with an end before its start, naming the row', () =>
     expect(validateBackup(withEvent({ starts_at: '2026-11-23', ends_at: '2026-11-22' }))).toMatchObject({ ok: false, errors: [expect.stringContaining('events[0]')] }));
@@ -188,5 +193,34 @@ describe('validateBackup: file-controlled key names in messages (F4, Task 12 min
     expect(errors.length).toBeGreaterThanOrEqual(2);
     for (const e of errors) expect(e.length).toBeLessThan(120);
     expect(errors.some((e) => e.includes(`${'k'.repeat(40)}…`))).toBe(true);
+  });
+
+  describe('event_overrides', () => {
+    it('accepts an override whose event is in the file, keeping it', () => {
+      const e = event();
+      const r = validateBackup(withOverrides([e], [override({ event_id: e.id, done: true, title: 'x' })]));
+      expect(r).toMatchObject({ ok: true });
+      if (r.ok) expect(r.backup.tables.event_overrides).toHaveLength(1);
+    });
+    it('rejects an override pointing at an event that is missing from a file that has events, naming the field', () => {
+      const r = validateBackup(withOverrides([event()], [override()]));
+      expect(errorsOf(r)).toEqual([expect.stringMatching(/^event_overrides\[0\]\.event_id: /)]);
+    });
+    it('does not check the reference when the file has no events (the cloud may hold the event)', () => {
+      expect(validateBackup(withOverrides([], [override()]))).toMatchObject({ ok: true });
+    });
+    it('rejects unknown, server-managed and missing keys, and bad content', () => {
+      const e = event();
+      for (const bad of [override({ event_id: e.id, extra: 1 }), override({ event_id: e.id, user_id: ID }), override({ event_id: e.id, rev: 1 })]) {
+        expect(errorsOf(validateBackup(withOverrides([e], [bad])))[0]).toMatch(/^event_overrides\[0\]: unknown field/);
+      }
+      const { done: _d, ...noDone } = override({ event_id: e.id });
+      expect(validateBackup(withOverrides([e], [noDone]))).toMatchObject({ ok: false });
+      expect(validateBackup(withOverrides([e], [override({ event_id: e.id, title: '  ' })]))).toMatchObject({ ok: false });
+    });
+    it('rejects duplicate override ids', () => {
+      const e = event(); const o = override({ event_id: e.id });
+      expect(validateBackup(withOverrides([e], [o, o]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+    });
   });
 });
