@@ -113,10 +113,11 @@ export interface Repo {
   retryFailed(o?: { onlyNetworkLike?: boolean }): Promise<number>;
   /**
    * Throws away one failed op, in one transaction. If no other pending or failed op is left for the same record, the
-   * local copy goes too, so the next full pull brings the server's version back. Throws when the op is missing or
+   * local copy goes too, so the next full pull brings the server's version back. With `resetCursor`, the sync cursor is
+   * set to 0 in the same transaction. Throws when the op is missing or
    * still pending (not failed). The caller resets the sync cursor and syncs.
    */
-  discardFailed(seq: number): Promise<void>;
+  discardFailed(seq: number, o?: { resetCursor?: boolean }): Promise<void>;
   /** Called after every successful write. Returns the unsubscribe function. */
   onChange(fn: () => void): () => void;
   search(q: string, o?: SearchOptions): Promise<SearchHit[]>;
@@ -352,10 +353,10 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       return count;
     },
 
-    async discardFailed(seq: number): Promise<void> {
+    async discardFailed(seq: number, o?: { resetCursor?: boolean }): Promise<void> {
       let tx: WriteTx;
       try {
-        tx = db.raw.transaction([...TABLES, QUEUE], 'readwrite');
+        tx = db.raw.transaction([...TABLES, QUEUE, 'meta'], 'readwrite');
       } catch (cause) {
         throw new LocalWriteError('Could not save to local storage', { cause });
       }
@@ -368,6 +369,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         await queue.delete(seq);
         const others = ((await queue.getAll()) as QueuedOp[]).some((o) => o.table === op.table && o.id === op.id);
         if (!others) await tx.objectStore(op.table).delete(op.id);
+        if (o?.resetCursor) await tx.objectStore('meta').put(0, 'cursor');
         await tx.done;
       } catch (e) {
         try {

@@ -278,6 +278,31 @@ describe('repo', () => {
     expect(await repo.get('todos', a.id)).toBeDefined();
   });
 
+  it('discardFailed({ resetCursor }) sets the cursor to 0 in the same transaction', async () => {
+    const a = await repo.create('todos', { title: 'a' });
+    await markFailed(1, 'bad');
+    await db.setMeta('cursor', 7);
+    await repo.discardFailed(1, { resetCursor: true });
+    expect(await db.getMeta('cursor')).toBe(0);
+    expect(await db.raw.get('todos', a.id)).toBeUndefined();
+  });
+
+  it('discardFailed({ resetCursor }) that aborts changes nothing: op, record and cursor stay', async () => {
+    const a = await repo.create('todos', { title: 'a' });
+    await markFailed(1, 'bad');
+    await db.setMeta('cursor', 7);
+    const put = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
+      if (this.name === 'meta') throw new Error('boom');
+      return put.apply(this, args);
+    });
+    await expect(repo.discardFailed(1, { resetCursor: true })).rejects.toBeInstanceOf(LocalWriteError);
+    spy.mockRestore();
+    expect((await repo.failedOps()).map((o) => o.seq)).toEqual([1]);
+    expect(await db.raw.get('todos', a.id)).toBeDefined();
+    expect(await db.getMeta('cursor')).toBe(7);
+  });
+
   it('retryFailed with nothing failed returns 0 and tells nobody', async () => {
     await repo.create('todos', { title: 'a' });
     const fn = vi.fn();

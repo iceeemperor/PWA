@@ -489,6 +489,40 @@ describe('放弃 a failed change', () => {
     expect((await real.repo.get('todos', id1))?.title).toBe('本机的修改');
   });
 
+  it('a sync already running when 放弃 is pressed does not leave the record missing', async () => {
+    await setup();
+    // Hold the mount sync's pull in flight; it must finish before the discard touches anything.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const inner = real.cloud.pull;
+    (real.cloud as { pull: typeof inner }).pull = async (...a) => {
+      await gate;
+      return inner(...a);
+    };
+    const discard = vi.spyOn(real.repo, 'discardFailed');
+    open(() => true);
+    const btn = await screen.findByRole('button', { name: '放弃' });
+    fireEvent.click(btn);
+    await settle(() => false, 20).catch(() => {});
+    expect(discard).not.toHaveBeenCalled(); // still draining the running sync
+    release();
+    await settle(async () => (await real.repo.get('todos', id1))?.title === '云端的版本');
+    expect(discard).toHaveBeenCalledWith(expect.any(Number), { resetCursor: true });
+    expect(await real.db.getMeta('cursor')).toBe(1);
+  });
+
+  it('after a failed discard sync is not run again', async () => {
+    await setup();
+    vi.spyOn(real.repo, 'discardFailed').mockRejectedValue(new Error('x'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sync = vi.spyOn(real.engine, 'sync').mockResolvedValue(OK);
+    open(() => true);
+    await userEvent.click(await screen.findByRole('button', { name: '放弃' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    // one mount sync + one drain before the discard, and none after it failed
+    expect(sync).toHaveBeenCalledTimes(2);
+  });
+
   it('a failing discard shows the write error', async () => {
     await setup();
     vi.spyOn(real.repo, 'discardFailed').mockRejectedValue(new Error('x'));

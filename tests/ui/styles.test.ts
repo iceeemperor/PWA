@@ -76,6 +76,7 @@ it('the update prompt sits above an open editor', () => {
   const css = readFileSync('src/ui/styles.css', 'utf8');
   const z = (sel: string) => Number(/z-index:\s*(\d+)/.exec(ruleBody(css, sel))?.[1]);
   expect(z('.update-prompt')).toBeGreaterThan(z('.modal-backdrop'));
+  expect(z('.update-prompt')).toBeGreaterThan(z('.scope-backdrop'));
 });
 
 it('the 放弃 button is at least 44px tall', () => {

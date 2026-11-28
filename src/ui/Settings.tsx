@@ -175,10 +175,9 @@ export function Settings({ services, weatherFetchFn, confirmFn = defaultConfirm 
     discardGuard.current = true;
     setDiscarding(true);
     try {
-      const ok = await attemptDiscard(async () => {
-        await repo.discardFailed(seq);
-        await db.setMeta('cursor', 0);
-      });
+      // Let any running sync finish first (the engine is single-flight), so it cannot raise the cursor after the reset.
+      await syncBestEffort(engine);
+      const ok = await attemptDiscard(() => repo.discardFailed(seq, { resetCursor: true }));
       if (ok) await syncBestEffort(engine);
     } finally {
       discardGuard.current = false;
