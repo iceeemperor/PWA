@@ -106,3 +106,62 @@ describe('validateEventFields: more', () => {
     expect(() => validateEventFields({ ...allDay, ...switchAllDay(allDay, false, 'UTC') })).not.toThrow();
   });
 });
+
+// Stage 3: every canonical rule Task 1 accepts is allowed on an event, every one it rejects is refused, and so is a
+// rule that parses but cannot hold for this event (an UNTIL before its start).
+const GOOD_RULES = [
+  'FREQ=DAILY;INTERVAL=1',
+  'FREQ=DAILY;INTERVAL=99;COUNT=999',
+  'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE',
+  'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR,SA,SU',
+  'FREQ=WEEKLY;INTERVAL=1',
+  'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31;COUNT=12',
+  'FREQ=MONTHLY;INTERVAL=3',
+  'FREQ=YEARLY;INTERVAL=1;UNTIL=20301231',
+  'FREQ=DAILY;INTERVAL=1;UNTIL=20261123', // UNTIL on the start date itself (inclusive)
+];
+const BAD_RULES: unknown[] = [
+  '', 'FREQ=HOURLY', 'FREQ=DAILY', 'RRULE:FREQ=DAILY;INTERVAL=1', 'INTERVAL=1;FREQ=DAILY', 'FREQ=DAILY;INTERVAL=01',
+  'FREQ=DAILY;INTERVAL=0', 'FREQ=DAILY;INTERVAL=100', 'FREQ=DAILY;INTERVAL=1;COUNT=0', 'FREQ=DAILY;INTERVAL=1;COUNT=1000',
+  'FREQ=DAILY;INTERVAL=1;UNTIL=20301231;COUNT=3', 'FREQ=DAILY;INTERVAL=1;BYDAY=MO', 'FREQ=WEEKLY;INTERVAL=1;BYDAY=WE,MO',
+  'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,MO', 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=32', 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU',
+  'FREQ=DAILY;INTERVAL=1;UNTIL=20300231', 'FREQ=DAILY;INTERVAL=1\n', 'freq=daily;interval=1',
+  5, true, {}, ['FREQ=DAILY;INTERVAL=1'],
+];
+
+describe('validateEventFields: recurrence rules (stage 3)', () => {
+  it.each(GOOD_RULES)('accepts %s on an all-day and on a timed event', (rrule) => {
+    expect(() => validateEventFields(ev({ rrule }))).not.toThrow();
+    expect(() => validateEventFields(ev({ all_day: false, starts_at: '2026-11-23T09:00', tz: 'Asia/Shanghai', rrule }))).not.toThrow();
+  });
+  it.each(BAD_RULES.map((r) => [JSON.stringify(r), r] as const))('rejects %s', (_n, rrule) => {
+    expect(messageOf(ev({ rrule }))).toMatch(/rrule/);
+  });
+  it('rejects an UNTIL before the start date, on an all-day and on a timed event', () => {
+    expect(messageOf(ev({ rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261122' }))).toMatch(/until must not be before the start date/);
+    expect(() => validateEventFields(ev({ all_day: false, starts_at: '2026-11-23T09:00', tz: 'UTC', rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261122' })))
+      .toThrow(InvalidRecordError);
+  });
+  it('null is still "does not repeat"', () => expect(() => validateEventFields(ev({ rrule: null }))).not.toThrow());
+});
+
+describe('validateEventFields: the zone is checked strictly only when it changed (plan decision 8)', () => {
+  const unknownZone = ev({ all_day: false, starts_at: '2026-11-23T09:00', tz: 'Mars/Base' });
+  it('without `changed` (a new record, a backup row) an unknown zone is refused', () => {
+    expect(() => validateEventFields(unknownZone)).toThrow(InvalidRecordError);
+  });
+  it('an edit that leaves tz alone checks only its shape', () => {
+    expect(() => validateEventFields(unknownZone, { changed: new Set(['done']) })).not.toThrow();
+    expect(() => validateEventFields(unknownZone, { changed: new Set(['title', 'note']) })).not.toThrow();
+    expect(() => validateEventFields(unknownZone, { changed: new Set() })).not.toThrow();
+  });
+  it('an edit that changes tz needs a real zone', () => {
+    expect(() => validateEventFields(unknownZone, { changed: new Set(['tz']) })).toThrow(InvalidRecordError);
+    expect(() => validateEventFields(ev({ ...unknownZone, tz: 'Asia/Tokyo' }), { changed: new Set(['tz']) })).not.toThrow();
+  });
+  it('a malformed zone is refused whatever changed', () => {
+    for (const tz of ['Asia/ Shanghai', '/Asia', '', '+08:00', 5, null]) {
+      expect(() => validateEventFields(ev({ ...unknownZone, tz }), { changed: new Set(['done']) }), String(tz)).toThrow(InvalidRecordError);
+    }
+  });
+});

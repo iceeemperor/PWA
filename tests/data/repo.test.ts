@@ -4,6 +4,7 @@ import {
   InvalidRecordError,
   LocalWriteError,
   PurgedRecordError,
+  RecordExistsError,
   RecordNotFoundError,
   TrashedRecordError,
   createRepo,
@@ -343,6 +344,75 @@ describe('repo', () => {
     const q = await ops();
     expect(q).toHaveLength(2);
     expect(q[1]).toMatchObject({ table: 'events', kind: 'update', fields: { all_day: false, starts_at: '2026-11-23T09:00', tz: 'Asia/Shanghai' } });
+  });
+
+  it('the event editor can tick done on an event whose tz this device does not know', async () => {
+    const e = await repo.create('events', { title: '会', all_day: false, starts_at: '2026-11-23T09:00', tz: 'Asia/Shanghai' });
+    // Written by another device whose Intl knows a zone this one does not (stands in via a raw write).
+    await db.raw.put('events', { ...(await db.raw.get('events', e.id)), tz: 'Mars/Base' });
+    await expect(repo.update('events', e.id, { done: true })).resolves.toMatchObject({ done: true, tz: 'Mars/Base' });
+    await expect(repo.update('events', e.id, { title: '改', note: 'n' })).resolves.toMatchObject({ title: '改', tz: 'Mars/Base' });
+    await expect(repo.update('events', e.id, { tz: 'Mars/Base2' })).rejects.toBeInstanceOf(InvalidRecordError);
+    // Re-sending the same unknown zone is a change of tz too: it must be a real zone.
+    await expect(repo.update('events', e.id, { tz: 'Mars/Base' })).rejects.toBeInstanceOf(InvalidRecordError);
+    await expect(repo.update('events', e.id, { tz: 'Asia/Tokyo' })).resolves.toMatchObject({ tz: 'Asia/Tokyo' });
+    const q = await ops();
+    expect(q.map((o) => o.fields)).toEqual([expect.anything(), { done: true }, { title: '改', note: 'n' }, { tz: 'Asia/Tokyo' }]);
+  });
+
+  it('events take recurrence rules; a rule that cannot hold for the merged record is refused', async () => {
+    const e = await repo.create('events', { title: '周会', starts_at: '2026-11-23', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO;UNTIL=20261231' });
+    expect(e.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO;UNTIL=20261231');
+    await expect(repo.create('events', { title: 'x', starts_at: '2026-11-23', rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261122' }))
+      .rejects.toBeInstanceOf(InvalidRecordError);
+    await expect(repo.create('events', { title: 'x', starts_at: '2026-11-23', rrule: 'FREQ=DAILY' })).rejects.toBeInstanceOf(InvalidRecordError);
+    // Moving the start past the stored UNTIL is refused: the rule is checked against the merged record.
+    await expect(repo.update('events', e.id, { starts_at: '2027-01-04' })).rejects.toThrow(/until must not be before the start date/);
+    await expect(repo.update('events', e.id, { rrule: null })).resolves.toMatchObject({ rrule: null });
+  });
+
+  it('repo.create accepts a given id for event_overrides only', async () => {
+    const event = await repo.create('events', { title: '周会', starts_at: '2026-11-23', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    const given = '5b0c1d6e-7f80-5912-a3b4-c5d6e7f80912';
+    const o = await repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-24', done: true }, { id: given });
+    expect(o).toMatchObject({ ...TABLE_DEFAULTS.event_overrides, id: given, event_id: event.id, occurrence_date: '2026-11-24', done: true, rev: 0 });
+    expect(await db.raw.get('event_overrides', given)).toEqual(o);
+    const q = await ops();
+    expect(q[q.length - 1]).toMatchObject({ table: 'event_overrides', id: given, kind: 'insert', base_rev: null });
+    // Without a given id an override still gets a fresh one.
+    const fresh = await repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-25' });
+    expect(fresh.id).not.toBe(given);
+    // Any other table refuses a given id, and nothing is written.
+    const before = (await ops()).length;
+    await expect(repo.create('todos', { title: 'a' }, { id: '5b0c1d6e-7f80-5912-a3b4-c5d6e7f80913' })).rejects.toThrow(/id/);
+    await expect(repo.create('events', { title: 'a', starts_at: '2026-11-23' }, { id: '5b0c1d6e-7f80-5912-a3b4-c5d6e7f80914' })).rejects.toThrow(/id/);
+    await expect(repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-26' }, { id: 'not-a-uuid' }))
+      .rejects.toBeInstanceOf(InvalidRecordError);
+    expect(await ops()).toHaveLength(before);
+    expect(await repo.list('todos')).toHaveLength(0);
+  });
+
+  it('creating an override whose id already exists locally throws and changes nothing', async () => {
+    const event = await repo.create('events', { title: '周会', starts_at: '2026-11-23', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    const given = '5b0c1d6e-7f80-5912-a3b4-c5d6e7f80915';
+    const first = await repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-24' }, { id: given });
+    const before = await ops();
+    await expect(repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-24', done: true }, { id: given }))
+      .rejects.toBeInstanceOf(RecordExistsError);
+    expect(await db.raw.get('event_overrides', given)).toEqual(first);
+    expect(await ops()).toEqual(before);
+  });
+
+  it('creates and edits overrides under the override rules', async () => {
+    const event = await repo.create('events', { title: '周会', starts_at: '2026-11-23', rrule: 'FREQ=DAILY;INTERVAL=1' });
+    await expect(repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-02-30' })).rejects.toBeInstanceOf(InvalidRecordError);
+    await expect(repo.create('event_overrides', { event_id: 'x', occurrence_date: '2026-11-24' })).rejects.toBeInstanceOf(InvalidRecordError);
+    await expect(repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-24', title: ' ' })).rejects.toBeInstanceOf(InvalidRecordError);
+    const o = await repo.create('event_overrides', { event_id: event.id, occurrence_date: '2026-11-24', starts_at: '2026-11-25' });
+    // The merged record: an end before the stored start is refused.
+    await expect(repo.update('event_overrides', o.id, { ends_at: '2026-11-24' })).rejects.toBeInstanceOf(InvalidRecordError);
+    await expect(repo.update('event_overrides', o.id, { cancelled: true, title: '改' })).resolves.toMatchObject({ cancelled: true, title: '改' });
+    await expect(repo.update('event_overrides', o.id, { title: null, starts_at: null })).resolves.toMatchObject({ title: null, starts_at: null });
   });
 
   it('update validates todos against the stored record too', async () => {

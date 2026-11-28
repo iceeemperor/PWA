@@ -37,7 +37,7 @@ async function eventCount(): Promise<number> {
   return Number((await t.pg.query<{ n: number }>('select count(*)::int as n from events')).rows[0].n);
 }
 /** The content columns of a row, as the client sees them (TABLE_DEFAULTS keys). */
-const content = (row: Row, table: 'todos' | 'events') =>
+const content = (row: Row, table: keyof typeof TABLE_DEFAULTS) =>
   Object.fromEntries(Object.keys(TABLE_DEFAULTS[table]).map(k => [k, row[k]]));
 
 describe('events: the brief', () => {
@@ -254,13 +254,11 @@ describe('events: beyond the brief', () => {
 });
 
 describe('every sync table: SQL defaults equal TABLE_DEFAULTS', () => {
-  it.each(['todos', 'events'] as const)('%s: a minimal row, purged, holds exactly TABLE_DEFAULTS', async (table) => {
+  it.each(['todos', 'events', 'event_overrides'] as const)('%s: a minimal row, purged, holds exactly TABLE_DEFAULTS', async (table) => {
     await t.asRole('postgres');
     const listed = (await t.pg.query<{ name: string }>('select name from sync_tables order by name')).rows.map(r => r.name);
-    // Only the sync tables TABLE_DEFAULTS knows yet. event_overrides gets its entry in Task 3; until then
-    // event-overrides.test.ts checks its SQL defaults against a literal.
-    const SKIPPED = ['event_overrides']; // Task 3 removes this skip
-    expect(listed.filter(n => !SKIPPED.includes(n))).toEqual(Object.keys(TABLE_DEFAULTS).sort());
+    // Every sync table has its TABLE_DEFAULTS entry, and TABLE_DEFAULTS has no table the cloud lacks.
+    expect(listed).toEqual(Object.keys(TABLE_DEFAULTS).sort());
     // Only the required fields: id and owner. purged_at is set so the content CHECKs (title not blank) do not apply.
     await t.pg.query(`insert into ${table} (id, user_id, purged_at) values ($1, $2, now())`, [id, A]);
     const row = await rowOfRaw(t, id, table);
@@ -275,6 +273,8 @@ describe('every sync table: SQL defaults equal TABLE_DEFAULTS', () => {
     // And purge_expired resets a full row to the same values.
     const live = table === 'events'
       ? `starts_at = '2026-11-23', ends_at = '2026-11-24', note = 'n', important = true, done = true`
+      : table === 'event_overrides'
+      ? `event_id = '${randomUUID()}', occurrence_date = '2026-12-01', done = true, cancelled = true, starts_at = '2026-12-01', ends_at = '2026-12-02', note = 'n'`
       : `kind = 'goal', note = 'n', done = true, priority = 'high', due_date = '2026-01-01', steps = '[{"id":"s","text":"t","done":true}]'`;
     await t.pg.query(`update ${table} set purged_at = null, deleted_at = now() - interval '31 days', title = 'x', ${live} where id = $1`, [id]);
     expect(content(await rowOfRaw(t, id, table), table)).not.toEqual(TABLE_DEFAULTS[table]);

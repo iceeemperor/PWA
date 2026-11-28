@@ -33,12 +33,12 @@ export interface LocalDbOptions {
 }
 
 const DEFAULT_NAME = 'productivity-app';
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 // Stores: one per table (keyed by `id`), the upload `queue` (auto-increment
 // `seq`) and `meta`, a key/value store with out-of-line keys: `db_id`,
 // `cursor` (number, starts at 0), `last_export_at` and the owner keys.
-// Version history: 1 = todos, queue, meta (stage 1); 2 = + events (stage 2).
+// Version history: 1 = todos, queue, meta (stage 1); 2 = + events (stage 2); 3 = + event_overrides (stage 3).
 const META = 'meta';
 
 export async function openLocalDb(name: string = DEFAULT_NAME, o: LocalDbOptions = {}): Promise<LocalDb> {
@@ -56,9 +56,11 @@ export async function openLocalDb(name: string = DEFAULT_NAME, o: LocalDbOptions
         }
         if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'seq', autoIncrement: true });
         if (!db.objectStoreNames.contains(META)) db.createObjectStore(META);
-        // Stage 1 pulls skipped rows of tables it did not know but still moved the cursor past them (audit I2):
-        // start the download over so the new tables are filled. Same transaction, so it lands with the new stores.
-        if (oldVersion >= 1 && oldVersion < 2) void tx.objectStore(META).put(0, 'cursor');
+        // An older version's pulls skipped rows of tables it did not know but still moved the cursor past them (audit
+        // I2; stage 2 skips event_overrides the same way): start the download over so the new tables are filled. Same
+        // transaction, so it lands with the new stores. Nothing else is touched: records, queue and every other meta
+        // key stay as they are.
+        if (oldVersion >= 1 && oldVersion < 3) void tx.objectStore(META).put(0, 'cursor');
       },
       blocked() {
         o.onBlocked?.();

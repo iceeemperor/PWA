@@ -1,5 +1,5 @@
 import { openDB, type IDBPDatabase } from 'idb';
-import { seedVersion1 } from '../helpers/version1-db';
+import { seedVersion1, seedVersion2 } from '../helpers/version1-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDb, SCHEMA_VERSION, type LocalDb } from '../../src/data/local-db';
 import { OWNER_SIGNED_IN, OWNER_USER_ID } from '../../src/data/owner';
@@ -41,12 +41,12 @@ const keep = <T extends { close(): void }>(d: T): T => {
   return d;
 };
 
-describe('local db version 2', () => {
-  it('SCHEMA_VERSION is 2', () => {
-    expect(SCHEMA_VERSION).toBe(2);
+describe('local db version 3', () => {
+  it('SCHEMA_VERSION is 3', () => {
+    expect(SCHEMA_VERSION).toBe(3);
   });
 
-  it('upgrading a version 1 database keeps todos, the queue, db_id, export date and owner, and resets the cursor', async () => {
+  it('upgrading a version 1 database straight to version 3 keeps todos, the queue, db_id, export date and owner, and resets the cursor', async () => {
     const name = uniqueName();
     const v1 = await seedVersion1(name, {
       todos: [todo1],
@@ -56,11 +56,13 @@ describe('local db version 2', () => {
     v1.close();
 
     const db = keep(await openLocalDb(name));
-    expect(db.raw.version).toBe(2);
+    expect(db.raw.version).toBe(3);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.raw.getAll('queue')).toEqual([op1, op2]);
     expect(db.raw.objectStoreNames.contains('events')).toBe(true);
     expect(await db.raw.getAll('events')).toEqual([]);
+    expect(db.raw.objectStoreNames.contains('event_overrides')).toBe(true);
+    expect(await db.raw.getAll('event_overrides')).toEqual([]);
     expect(await db.getMeta('cursor')).toBe(0);
     expect(db.dbId).toBe(ID);
     expect(await db.getMeta('db_id')).toBe(ID);
@@ -71,7 +73,7 @@ describe('local db version 2', () => {
     expect(await db.raw.add('queue', { op_id: 'next' })).toBe(3);
   });
 
-  it('a later open at version 2 does not reset the cursor again', async () => {
+  it('a later open at version 3 does not reset the cursor again', async () => {
     const name = uniqueName();
     (await seedVersion1(name, { todos: [], queue: [], meta: { db_id: ID, cursor: 9 } })).close();
     const a = await openLocalDb(name);
@@ -81,13 +83,14 @@ describe('local db version 2', () => {
     expect(await b.getMeta('cursor')).toBe(40);
   });
 
-  it('a fresh install creates every store at version 2', async () => {
+  it('a fresh install creates every store at version 3', async () => {
     const db = keep(await openLocalDb(uniqueName()));
-    expect(db.raw.version).toBe(2);
-    expect([...db.raw.objectStoreNames].sort()).toEqual(['events', 'meta', 'queue', 'todos']);
+    expect(db.raw.version).toBe(3);
+    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'queue', 'todos']);
     expect(await db.getMeta('cursor')).toBe(0);
-    const tx = db.raw.transaction('events');
+    const tx = db.raw.transaction(['events', 'event_overrides']);
     expect(tx.objectStore('events').keyPath).toBe('id');
+    expect(tx.objectStore('event_overrides').keyPath).toBe('id');
     await tx.done;
   });
 
@@ -95,8 +98,8 @@ describe('local db version 2', () => {
     const name = uniqueName();
     const onVersionChange = vi.fn();
     const old: LocalDb = await openLocalDb(name, { onVersionChange }); // stands in for the old tab
-    const newer = keep(await bumpVersion(name, 3));
-    expect(newer.version).toBe(3);
+    const newer = keep(await bumpVersion(name, SCHEMA_VERSION + 1));
+    expect(newer.version).toBe(SCHEMA_VERSION + 1);
     expect(onVersionChange).toHaveBeenCalledTimes(1);
     // The connection is closed: it refuses new transactions.
     expect(() => old.raw.transaction('meta')).toThrow();
@@ -111,10 +114,73 @@ describe('local db version 2', () => {
     await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
     old.close();
     const db = keep(await opening);
-    expect(db.raw.version).toBe(2);
+    expect(db.raw.version).toBe(3);
     expect(db.dbId).toBe(ID);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.getMeta('cursor')).toBe(0);
     expect(onVersionChange).not.toHaveBeenCalled();
+  });
+
+  it('upgrading a version 2 database keeps everything, adds event_overrides and resets the cursor', async () => {
+    const name = uniqueName();
+    const event1 = {
+      id: '00000000-0000-4000-8000-000000000301', user_id: OWNER, created_at: '2026-11-22T00:00:00.000Z',
+      updated_at: '2026-11-23T00:00:00.000Z', rev: 900, deleted_at: null, purged_at: null,
+      title: '会', all_day: false, starts_at: '2026-11-23T09:00', ends_at: '2026-11-23T10:00', tz: 'Asia/Shanghai',
+      note: 'n', important: true, done: false, rrule: null,
+    };
+    const trashedEvent = { ...event1, id: '00000000-0000-4000-8000-000000000302', deleted_at: '2026-11-24T00:00:00.000Z' };
+    const eventOp = {
+      seq: 3, op_id: '00000000-0000-4000-8000-000000000203', table: 'events', id: event1.id, kind: 'insert',
+      base_rev: null, fields: { title: '会' }, failed: null,
+    };
+    const failedEventOp = { ...eventOp, seq: 4, op_id: '00000000-0000-4000-8000-000000000204', kind: 'update', base_rev: 900, failed: { reason: 'network' } };
+    const meta = {
+      db_id: ID, cursor: 900, last_export_at: '2026-11-25T00:00:00.000Z', [OWNER_USER_ID]: OWNER, [OWNER_SIGNED_IN]: true,
+      weather_city: { name: '上海', lat: 31.2, lon: 121.5 }, weather_cache: { at: '2026-11-27T00:00:00.000Z', days: [1, 2] },
+      agenda_sort: 'priority',
+    };
+    const v2 = await seedVersion2(name, {
+      todos: [todo1], events: [event1, trashedEvent], queue: [op1, op2, eventOp, failedEventOp], meta,
+    });
+    v2.close();
+
+    const db = keep(await openLocalDb(name));
+    expect(db.raw.version).toBe(3);
+    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'queue', 'todos']);
+    expect(await db.raw.getAll('event_overrides')).toEqual([]);
+    expect(await db.raw.getAll('todos')).toEqual([todo1]);
+    expect(await db.raw.getAll('events')).toEqual([event1, trashedEvent]);
+    // Pending and failed ops alike, in seq order, untouched.
+    expect(await db.raw.getAll('queue')).toEqual([op1, op2, eventOp, failedEventOp]);
+    expect(db.dbId).toBe(ID);
+    expect(await db.getMeta('cursor')).toBe(0);
+    for (const [k, v] of Object.entries(meta)) if (k !== 'cursor') expect(await db.getMeta(k), k).toEqual(v);
+    expect(await db.raw.add('queue', { op_id: 'next' })).toBe(5);
+  });
+
+  it('a later open at version 3 after a version 2 upgrade does not reset the cursor again', async () => {
+    const name = uniqueName();
+    (await seedVersion2(name, { todos: [], events: [], queue: [], meta: { db_id: ID, cursor: 9 } })).close();
+    const a = await openLocalDb(name);
+    expect(await a.getMeta('cursor')).toBe(0);
+    await a.setMeta('cursor', 40);
+    a.close();
+    const b = keep(await openLocalDb(name));
+    expect(await b.getMeta('cursor')).toBe(40);
+  });
+
+  it('a stage 2 tab that keeps version 2 open makes the version 3 open report blocked; it opens once that tab closes', async () => {
+    const name = uniqueName();
+    const old = await seedVersion2(name, { todos: [todo1], events: [], queue: [op1], meta: { db_id: ID, cursor: 7 } });
+    const onBlocked = vi.fn();
+    const opening = openLocalDb(name, { onBlocked });
+    await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
+    old.close();
+    const db = keep(await opening);
+    expect(db.raw.version).toBe(3);
+    expect(await db.raw.getAll('todos')).toEqual([todo1]);
+    expect(await db.raw.getAll('queue')).toEqual([op1]);
+    expect(await db.getMeta('cursor')).toBe(0);
   });
 });

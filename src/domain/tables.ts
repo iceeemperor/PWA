@@ -12,11 +12,15 @@ function frozen<T>(value: T): T {
 /**
  * Each table's content columns with their SQL column DEFAULT. A new record starts from these, and a purge resets
  * a record's content to them (its tombstone). They must stay equal to the DEFAULTs in the migrations
- * (`todos`: 20261106000100_core.sql; `events`: 20261122000100_events.sql). The keys are the table's content fields.
+ * (`todos`: 20261106000100_core.sql; `events`: 20261122000100_events.sql; `event_overrides`: 20261128000100_recurrence.sql). The keys are the table's content fields.
  */
 export const TABLE_DEFAULTS: { readonly [T in TableName]: Readonly<FieldsOf<T>> } = frozen({
   todos: { kind: 'todo', title: '', done: false, priority: 'normal', due_date: null, note: '', steps: [] },
   events: { title: '', all_day: true, starts_at: '', ends_at: null, tz: null, note: '', important: false, done: false, rrule: null },
+  event_overrides: {
+    event_id: '00000000-0000-0000-0000-000000000000', occurrence_date: '', done: false, cancelled: false,
+    title: null, starts_at: null, ends_at: null, note: null,
+  },
 });
 
 /** A fresh, unfrozen copy of the table's defaults, safe to hand out or change. */

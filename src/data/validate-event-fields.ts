@@ -1,11 +1,14 @@
+import { parseRecurrence, recurrenceProblem } from '../calendar/rrule-subset';
 import { isTimeZone } from '../domain/time';
 import type { EventFields } from '../domain/types';
 import { InvalidRecordError, isCalendarDate, isNonBlank, isStorableText } from './validate-fields';
 
 // The event field rules. The Repo and the backup validator both use this one function, so the two client checks are
 // the same. The cloud has the same rules as CHECKs on the events table (supabase/migrations/20261122000100_events.sql),
-// except that the cloud checks only the shape of a date and of a zone name: this side also requires a day that is on
-// the calendar and a zone that exists. tests/db/field-rules.test.ts keeps the two in agreement.
+// except that the cloud checks only the shape of a date, of a zone name and of a recurrence rule
+// (supabase/migrations/20261128000100_recurrence.sql): this side also requires a day that is on the calendar, a zone
+// that exists (when the zone is being set, plan decision 8), a real UNTIL date and an UNTIL not before the start.
+// tests/db/field-rules.test.ts keeps the two in agreement.
 
 const DATE_FORM = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const LOCAL_FORM = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -20,11 +23,20 @@ function isEventTime(v: unknown, allDay: boolean): boolean {
   return m !== null && isCalendarDate(m[1]);
 }
 
+export interface ValidateEventOptions {
+  /**
+   * The keys this edit changes. Absent: the whole record is new (a create, a backup row) and every rule applies in
+   * full. Given: a `tz` the edit does not change is checked for its shape only, so an event whose zone this device's
+   * Intl does not know (written on another device) can still be ticked done or edited (plan decision 8).
+   */
+  changed?: ReadonlySet<string>;
+}
+
 /**
  * Checks a whole event (every content field; for an edit, the stored record with the changes applied). Throws
  * InvalidRecordError with a stable English message; the UI maps some of them (by substring) to its own words.
  */
-export function validateEventFields(input: EventFields): void {
+export function validateEventFields(input: EventFields, o: ValidateEventOptions = {}): void {
   const f = input as unknown as Record<keyof EventFields, unknown>;
   if (typeof f.title !== 'string' || !isStorableText(f.title)) throw new InvalidRecordError('title must be text');
   if (!isNonBlank(f.title)) throw new InvalidRecordError('title must not be blank');
@@ -40,13 +52,22 @@ export function validateEventFields(input: EventFields): void {
   }
   if (allDay) {
     if (f.tz !== null) throw new InvalidRecordError('tz must be empty for an all-day event');
-  } else if (typeof f.tz !== 'string' || !ZONE_FORM.test(f.tz) || !isTimeZone(f.tz)) {
-    throw new InvalidRecordError('tz must be a time zone such as Asia/Shanghai for a timed event');
+  } else {
+    const strict = o.changed === undefined || o.changed.has('tz');
+    if (typeof f.tz !== 'string' || !ZONE_FORM.test(f.tz) || (strict && !isTimeZone(f.tz))) {
+      throw new InvalidRecordError('tz must be a time zone such as Asia/Shanghai for a timed event');
+    }
   }
   if (typeof f.note !== 'string' || !isStorableText(f.note)) throw new InvalidRecordError('note must be text');
   if (typeof f.important !== 'boolean') throw new InvalidRecordError('important must be true or false');
   if (typeof f.done !== 'boolean') throw new InvalidRecordError('done must be true or false');
-  if (f.rrule !== null) throw new InvalidRecordError('rrule must be empty (repeating events are not available yet)');
+  if (f.rrule !== null) {
+    const rule = typeof f.rrule === 'string' ? parseRecurrence(f.rrule) : null;
+    if (rule === null) throw new InvalidRecordError('rrule must be empty or a repeat rule such as FREQ=WEEKLY;INTERVAL=1;BYDAY=MO');
+    // starts_at passed above, so its first ten characters are the start date in either form.
+    const problem = recurrenceProblem(rule, (f.starts_at as string).slice(0, 10));
+    if (problem !== null) throw new InvalidRecordError(`rrule: ${problem}`);
+  }
 }
 
 type Timing = Pick<EventFields, 'all_day' | 'starts_at' | 'ends_at' | 'tz'>;

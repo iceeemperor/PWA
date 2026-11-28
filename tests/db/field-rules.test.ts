@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBackup } from '../../src/backup/validate';
 import { validateEventFields } from '../../src/data/validate-event-fields';
 import { validateTodoFields } from '../../src/data/validate-fields';
+import { validateOverrideFields } from '../../src/data/validate-override-fields';
 import { createTestDb, TEST_USER_A as A, type TestDb } from './harness';
 
 type Row = Record<string, unknown>;
@@ -220,6 +221,30 @@ const EVENT_CASES: EventCase[] = [
   ['an Arabic-Indic digit in a timed start', { ...TIMED, starts_at: '2026-11-23T0\u0669:00' }, false],
   ['a non-string tz', { ...TIMED, tz: 5 }, false],
   ['rrule set', { rrule: 'FREQ=DAILY' }, false],
+  // Stage 3: recurrence rules, the canonical subset (src/calendar/rrule-subset.ts, the events_rrule_shape CHECK).
+  ['a daily rule', { rrule: 'FREQ=DAILY;INTERVAL=1' }, true],
+  ['a weekly rule on two days', { rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE' }, true],
+  ['a weekly rule without BYDAY', { rrule: 'FREQ=WEEKLY;INTERVAL=1' }, true],
+  ['a monthly rule with a count', { rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31;COUNT=12' }, true],
+  ['a yearly rule with an until', { rrule: 'FREQ=YEARLY;INTERVAL=1;UNTIL=20301231' }, true],
+  ['an until on the start date', { rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261123' }, true],
+  ['the largest interval and count', { rrule: 'FREQ=DAILY;INTERVAL=99;COUNT=999' }, true],
+  ['a rule on a timed event', { ...TIMED, rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' }, true],
+  ['an hourly rule', { rrule: 'FREQ=HOURLY;INTERVAL=1' }, false],
+  ['an RRULE: prefix', { rrule: 'RRULE:FREQ=DAILY;INTERVAL=1' }, false],
+  ['parts out of order', { rrule: 'INTERVAL=1;FREQ=DAILY' }, false],
+  ['interval 0', { rrule: 'FREQ=DAILY;INTERVAL=0' }, false],
+  ['interval 100', { rrule: 'FREQ=DAILY;INTERVAL=100' }, false],
+  ['count 1000', { rrule: 'FREQ=DAILY;INTERVAL=1;COUNT=1000' }, false],
+  ['until and count', { rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20301231;COUNT=3' }, false],
+  ['weekdays out of order', { rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=WE,MO' }, false],
+  ['BYDAY on a daily rule', { rrule: 'FREQ=DAILY;INTERVAL=1;BYDAY=MO' }, false],
+  ['the second Tuesday', { rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU' }, false],
+  ['month day 32', { rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=32' }, false],
+  ['an until with a time', { rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20301231T000000Z' }, false],
+  ['a trailing newline in the rule', { rrule: 'FREQ=DAILY;INTERVAL=1\n' }, false],
+  ['an empty rule', { rrule: '' }, false],
+  ['a non-string rule', { rrule: 5 }, false],
 ];
 // The only allowed disagreements: values whose shape the server's CHECKs accept but that the client refuses, because
 // a CHECK cannot consult a calendar or the time-zone database. The client is the stricter side, never the looser one.
@@ -234,6 +259,11 @@ const CLIENT_ONLY_REFUSALS: [name: string, over: Row][] = [
   ['a zone that does not exist', { ...TIMED, tz: 'Mars/Base' }],
   // Z has the shape of a zone name (one letter), but Intl has no such zone.
   ['the tz Z', { ...TIMED, tz: 'Z' }],
+  // Stage 3: the rule's shape is all the server checks. It cannot tell a real UNTIL date, and it does not compare
+  // UNTIL with the event's start.
+  ['an UNTIL that is not on the calendar', { rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20300231' }],
+  ['an UNTIL before the start', { rrule: 'FREQ=DAILY;INTERVAL=1;UNTIL=20261122' }],
+  ['an UNTIL before a timed start', { ...TIMED, rrule: 'FREQ=WEEKLY;INTERVAL=1;UNTIL=20261122' }],
 ];
 
 const backupEventRow = (over: Row): Row => ({
@@ -308,6 +338,120 @@ describe('event field rules agree: validateEventFields, backup validator and pus
     expect(eventBackupAccepts(over), 'validateBackup').toBe(false);
     expect(await eventPushAccepts(over), 'push_change insert').toBe(true);
     expect(await eventUpdateAccepts(over), 'push_change update').toBe(true);
+  });
+});
+
+// Event overrides (stage 3): whole records against a valid override, one rule broken (or kept) per case. The columns:
+// the Repo's validator (validateOverrideFields) and push_change, insert and update.
+// Task 4 adds the backup column (validateBackup still refuses every event_overrides row until then).
+type OverrideCase = [name: string, over: Row, ok: boolean];
+const goodOverride = (over: Row): Row => ({
+  event_id: randomUUID(), occurrence_date: '2026-12-01', done: false, cancelled: false, title: null, starts_at: null, ends_at: null, note: null,
+  ...over,
+});
+const OVERRIDE_CASES: OverrideCase[] = [
+  ['the minimal override', {}, true],
+  ['done and cancelled', { done: true, cancelled: true }, true],
+  ['a moved all-day occurrence', { starts_at: '2026-12-02', ends_at: '2026-12-03' }, true],
+  ['a moved timed occurrence', { starts_at: '2026-12-01T10:00', ends_at: '2026-12-01T23:59' }, true],
+  ['a start only', { starts_at: '2026-12-01T10:00' }, true],
+  ['an end only', { ends_at: '2026-12-01' }, true],
+  ['an end at its start', { starts_at: '2026-12-01T10:00', ends_at: '2026-12-01T10:00' }, true],
+  ['a padded title and an empty note', { title: '  改  ', note: '' }, true],
+  ['a note with text', { note: 'some text' }, true],
+  ['an emoji title', { title: 'emoji ' + String.fromCodePoint(0x1f600) }, true],
+  ['a leap day', { occurrence_date: '2028-02-29' }, true],
+  ['an event_id that is not a uuid', { event_id: 'nope' }, false],
+  ['a null event_id', { event_id: null }, false],
+  ['a numeric event_id', { event_id: 5 }, false],
+  ['an empty occurrence_date', { occurrence_date: '' }, false],
+  ['a null occurrence_date', { occurrence_date: null }, false],
+  ['an occurrence_date with a time', { occurrence_date: '2026-12-01T09:00' }, false],
+  ['an occurrence_date with a trailing newline', { occurrence_date: '2026-12-01\n' }, false],
+  ['an unpadded occurrence_date', { occurrence_date: '2026-1-5' }, false],
+  ['done null', { done: null }, false],
+  ['done as a string', { done: 'yes' }, false],
+  ['cancelled null', { cancelled: null }, false],
+  ['cancelled as a number', { cancelled: 1 }, false],
+  ['a blank title', { title: ' ' }, false],
+  ['an empty title', { title: '' }, false],
+  ['a full-width blank title', { title: '　' }, false],
+  ['a tab and newline title', { title: '\t\n' }, false],
+  ['a NUL in the title', { title: `a${NUL}b` }, false],
+  ['a lone surrogate in the title', { title: `a${LONE_HI}b` }, false],
+  ['a NUL in the note', { note: `a${NUL}` }, false],
+  ['a lone surrogate in the note', { note: `a${LONE_LO}` }, false],
+  ['starts_at with seconds', { starts_at: '2026-12-01T09:00:00' }, false],
+  ['starts_at with an offset', { starts_at: '2026-12-01T09:00+08:00' }, false],
+  ['starts_at hour 24', { starts_at: '2026-12-01T24:00' }, false],
+  ['starts_at minute 60', { starts_at: '2026-12-01T09:60' }, false],
+  ['an empty starts_at', { starts_at: '' }, false],
+  ['an empty ends_at', { ends_at: '' }, false],
+  ['a numeric ends_at', { ends_at: 20261201 }, false],
+];
+// Allowed disagreements: the client is stricter. The server checks only the shape of each date column on its own;
+// it consults no calendar and does not compare starts_at with ends_at.
+const OVERRIDE_CLIENT_ONLY_REFUSALS: [name: string, over: Row][] = [
+  ['an impossible occurrence_date', { occurrence_date: '2026-02-30' }],
+  ['year 0000', { occurrence_date: '0000-01-01' }],
+  ['an impossible starts_at', { starts_at: '2026-02-30' }],
+  ['an impossible date in a timed ends_at', { ends_at: '2026-13-01T09:00' }],
+  ['an end before the start', { starts_at: '2026-12-02', ends_at: '2026-12-01' }],
+  ['a timed end before the start', { starts_at: '2026-12-01T10:00', ends_at: '2026-12-01T09:59' }],
+  ['start and end in different forms', { starts_at: '2026-12-01', ends_at: '2026-12-01T10:00' }],
+];
+
+function overrideClientAccepts(over: Row): boolean {
+  try {
+    validateOverrideFields(goodOverride(over) as never);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function overridePush(op: Row): Promise<Row> {
+  return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', ['event_overrides', JSON.stringify(op)])).rows[0].r;
+}
+
+/** Inserts the whole override through push_change. A request the database cannot even parse counts as refused. */
+async function overridePushAccepts(over: Row): Promise<boolean> {
+  await t.asUser(A);
+  const op = { op_id: randomUUID(), id: randomUUID(), kind: 'insert', base_rev: null, fields: goodOverride(over) };
+  try {
+    return (await overridePush(op)).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+
+/** The same record as an update of a live override (the CHECKs see the merged row). */
+async function overrideUpdateAccepts(over: Row): Promise<boolean> {
+  await t.asUser(A);
+  const id = randomUUID();
+  const first = await overridePush({ op_id: randomUUID(), id, kind: 'insert', base_rev: null, fields: goodOverride({}) });
+  expect(first.status).toBe('applied');
+  const upd = { op_id: randomUUID(), id, kind: 'update', base_rev: first.rev, fields: goodOverride(over) };
+  try {
+    return (await overridePush(upd)).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+
+describe('event override field rules agree: validateOverrideFields and push_change (stage 3)', () => {
+  it.each(OVERRIDE_CASES.map((c) => [`${c[0]} → ${c[2] ? 'ok' : 'refused'}`, c] as const))('%s', async (_n, [, over, ok]) => {
+    expect(overrideClientAccepts(over), 'validateOverrideFields').toBe(ok);
+    // Task 4 adds the backup column
+    expect(await overridePushAccepts(over), 'push_change insert').toBe(ok);
+    expect(await overrideUpdateAccepts(over), 'push_change update').toBe(ok);
+  });
+
+  it.each(OVERRIDE_CLIENT_ONLY_REFUSALS)('expected exception: %s is refused by the client, accepted by the server', async (_n, over) => {
+    expect(overrideClientAccepts(over), 'validateOverrideFields').toBe(false);
+    // Task 4 adds the backup column
+    expect(await overridePushAccepts(over), 'push_change insert').toBe(true);
+    expect(await overrideUpdateAccepts(over), 'push_change update').toBe(true);
   });
 });
 

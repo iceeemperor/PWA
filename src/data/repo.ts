@@ -1,5 +1,5 @@
 import type { IDBPTransaction } from 'idb';
-import { newId as defaultNewId } from '../domain/ids';
+import { newId as defaultNewId, isUuid } from '../domain/ids';
 import { isNetworkLikeMessage } from '../domain/network-errors';
 import { contentKeys, defaultsOf } from '../domain/tables';
 import type {
@@ -8,6 +8,7 @@ import type {
   FieldsOf,
   NewFields,
   OpKind,
+  OverrideFields,
   QueuedOp,
   RecordOf,
   TableName,
@@ -16,6 +17,7 @@ import type {
 import type { LocalDb } from './local-db';
 import { validateEventFields } from './validate-event-fields';
 import { InvalidRecordError, validateTodoFields } from './validate-fields';
+import { validateOverrideFields } from './validate-override-fields';
 
 export { InvalidRecordError };
 
@@ -32,6 +34,14 @@ export class PurgedRecordError extends Error {
   constructor(message = 'The record was purged') {
     super(message);
     this.name = 'PurgedRecordError';
+  }
+}
+
+/** A record with the given id is already in the local database (live, trashed or a tombstone). Nothing was written. */
+export class RecordExistsError extends Error {
+  constructor(message = 'A record with this id already exists') {
+    super(message);
+    this.name = 'RecordExistsError';
   }
 }
 
@@ -67,8 +77,20 @@ export interface SearchOptions {
   limit?: number;
 }
 
+/** Tables whose records the caller may give an id: an override's id is derived from (event, date) (plan decision 3). */
+const GIVEN_ID_TABLES: readonly TableName[] = ['event_overrides'];
+
+export interface CreateOptions {
+  /**
+   * The new record's id instead of a fresh one; event_overrides only (any other table throws). It must be a UUID and
+   * not already be in the local database (RecordExistsError): turning an existing override into the wanted one is
+   * the caller's update.
+   */
+  id?: string;
+}
+
 export interface Repo {
-  create<T extends TableName>(t: T, f: NewFields<T>): Promise<RecordOf<T>>;
+  create<T extends TableName>(t: T, f: NewFields<T>, o?: CreateOptions): Promise<RecordOf<T>>;
   /** Edits the given fields. A trashed record or a tombstone cannot be edited. */
   update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>): Promise<RecordOf<T>>;
   /** Moves the record to the trash. Already trashed: nothing happens. */
@@ -99,8 +121,11 @@ const QUEUE = 'queue';
 // else on a record (`CommonFields`) is set by the repo or by the server. A later table adds its own entry here.
 interface TableSpec {
   defaults(): Record<string, unknown>;
-  /** Checks a whole record's content: a new record, or a stored one with an edit applied. */
-  validate(fields: Record<string, unknown>): void;
+  /**
+   * Checks a whole record's content: a new record (`changed` absent), or a stored one with an edit applied (`changed`
+   * is the edit's keys).
+   */
+  validate(fields: Record<string, unknown>, changed?: ReadonlySet<string>): void;
 }
 
 const SPECS: Record<TableName, TableSpec> = {
@@ -110,7 +135,11 @@ const SPECS: Record<TableName, TableSpec> = {
   },
   events: {
     defaults: () => defaultsOf('events') as unknown as Record<string, unknown>,
-    validate: (f) => validateEventFields(f as unknown as EventFields),
+    validate: (f, changed) => validateEventFields(f as unknown as EventFields, { changed }),
+  },
+  event_overrides: {
+    defaults: () => defaultsOf('event_overrides') as unknown as Record<string, unknown>,
+    validate: (f) => validateOverrideFields(f as unknown as OverrideFields),
   },
 };
 
@@ -134,7 +163,7 @@ type WriteTx = IDBPTransaction<unknown, string[], 'readwrite'>;
 
 // Thrown from inside a write when the record's state or its merged content forbids it. Not storage failures, so
 // `write` passes them through.
-const STATE_ERRORS = [TrashedRecordError, PurgedRecordError, RecordNotFoundError, InvalidRecordError];
+const STATE_ERRORS = [TrashedRecordError, PurgedRecordError, RecordNotFoundError, RecordExistsError, InvalidRecordError];
 
 export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
   const now = deps.now ?? (() => new Date());
@@ -211,10 +240,14 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
   }
 
   return {
-    async create<T extends TableName>(t: T, f: NewFields<T>): Promise<RecordOf<T>> {
+    async create<T extends TableName>(t: T, f: NewFields<T>, o?: CreateOptions): Promise<RecordOf<T>> {
+      if (o?.id !== undefined) {
+        if (!GIVEN_ID_TABLES.includes(t)) throw new Error(`A given id is not allowed for ${t}`);
+        if (typeof o.id !== 'string' || !isUuid(o.id)) throw new InvalidRecordError('id must be a UUID');
+      }
       const content = { ...SPECS[t].defaults(), ...contentOf(t, f) };
       SPECS[t].validate(content);
-      const id = makeId();
+      const id = o?.id ?? makeId();
       const ts = now().toISOString();
       const record: StoredRecord = {
         ...content,
@@ -227,7 +260,11 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         purged_at: null,
       };
       return write(t, async (tx) => {
-        await tx.objectStore(t).add(record);
+        const store = tx.objectStore(t);
+        if (o?.id !== undefined && (await store.getKey(id)) !== undefined) {
+          throw new RecordExistsError(`A ${t} record with id ${id} already exists`);
+        }
+        await store.add(record);
         await enqueue(tx, t, id, 'insert', null, { ...content, created_at: ts });
         return { result: typed<T>(record), changed: true };
       });
@@ -241,7 +278,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         if (Object.keys(patch).length === 0) return { result: typed<T>(current), changed: false };
         // The whole record as it will be, not just the patch: a rule can span fields (an event's end and its stored
         // start). Synchronous, so the transaction stays open.
-        SPECS[t].validate({ ...SPECS[t].defaults(), ...contentOf(t, current), ...patch });
+        SPECS[t].validate({ ...SPECS[t].defaults(), ...contentOf(t, current), ...patch }, new Set(Object.keys(patch)));
         // `rev` stays: it is the server's, and the op's base_rev tells the server which version this edit saw.
         const next: StoredRecord = { ...current, ...patch, updated_at: now().toISOString() };
         await tx.objectStore(t).put(next);

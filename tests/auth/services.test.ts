@@ -25,7 +25,7 @@ vi.mock('../../src/sync/engine', async (orig) => {
 import { createServices } from '../../src/app/services';
 import { AuthRetryableFetchError } from '@supabase/supabase-js';
 import { deleteDB, openDB } from 'idb';
-import { LocalDbUnavailableError, openLocalDb } from '../../src/data/local-db';
+import { LocalDbUnavailableError, openLocalDb, SCHEMA_VERSION } from '../../src/data/local-db';
 import { OWNER_SIGNED_IN, OWNER_USER_ID } from '../../src/data/owner';
 
 const env = (extra: Record<string, string> = {}) => ({ ...import.meta.env, ...extra }) as ImportMetaEnv;
@@ -146,13 +146,13 @@ describe('createServices', () => {
     const onVersionChange = vi.fn();
     const onBlocked = vi.fn();
     const s = await createServices(env(), { onVersionChange, onBlocked });
-    const newer = await openDB('productivity-app', 3);
+    const newer = await openDB('productivity-app', SCHEMA_VERSION + 1);
     expect(onVersionChange).toHaveBeenCalledTimes(1);
     expect(() => s.db.raw.transaction('meta')).toThrow();
     newer.close();
     await deleteDB('productivity-app');
 
-    // A stage 1 tab that never closes its connection holds up version 2: createServices reports it as blocked.
+    // A stage 1 tab that never closes its connection holds up the current version: createServices reports it as blocked.
 
     const stuck = await openDB('productivity-app', 1, {
       upgrade(d) {
@@ -165,7 +165,7 @@ describe('createServices', () => {
     await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
     stuck.close();
     const t = await booting;
-    expect(t.db.raw.version).toBe(2);
+    expect(t.db.raw.version).toBe(SCHEMA_VERSION);
     t.db.close();
     await deleteDB('productivity-app');
   });
