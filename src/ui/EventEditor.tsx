@@ -109,8 +109,9 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // With the scope question open, Escape closes only the question (ScopeDialog handles it).
-      if (e.key === 'Escape' && !scopeOpen.current) onClose();
+      // With the scope question open, Escape closes only the question. ScopeDialog stops and prevents its Escape;
+      // `defaultPrevented` also covers a browser where React has already re-rendered (scopeOpen false) by now.
+      if (e.key === 'Escape' && !e.defaultPrevented && !scopeOpen.current) onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -153,21 +154,35 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
   }
 
   /**
-   * The event's fields for 修改全部. Title and note are taken as typed. A start or end changed on this occurrence
-   * moves the series by the same amount from its own first day, so the series does not jump to this occurrence's date.
+   * The event's fields for 修改全部, or 'date-moved' when the edit moves this occurrence's start to another day.
+   * Edits are measured against what this occurrence shows (its override values included), so only what the user
+   * changed reaches the series: an untouched override title or moved time is never copied onto it. A changed start
+   * time or length applies to the series on its own first day; moving the date is refused, because it would not move
+   * the weekdays, the month day or UNTIL with it (only 只改这一次 may move a date).
    */
-  function seriesFields(f: EventFields): EventFields {
+  function seriesFields(f: EventFields): EventFields | 'date-moved' {
     const b = before.current!;
-    const shown = switchAllDay({ ...b, starts_at: occ!.starts_at, ends_at: occ!.ends_at }, f.all_day, deviceTz);
+    const o = occ!;
+    const shown = switchAllDay({ ...b, starts_at: o.starts_at, ends_at: o.ends_at }, f.all_day, deviceTz);
     const own = switchAllDay(b, f.all_day, deviceTz);
     let starts_at = own.starts_at;
     let ends_at = own.ends_at;
-    if (f.starts_at !== shown.starts_at || f.ends_at !== shown.ends_at) {
-      const s = floating(own.starts_at) + (floating(f.starts_at) - floating(shown.starts_at));
-      starts_at = localOf(s, f.all_day);
-      ends_at = f.ends_at === null ? null : localOf(s + (floating(f.ends_at) - floating(f.starts_at)), f.all_day);
+    const startChanged = f.starts_at !== shown.starts_at;
+    if (startChanged || f.ends_at !== shown.ends_at) {
+      if (f.starts_at.slice(0, 10) !== shown.starts_at.slice(0, 10)) return 'date-moved';
+      // The series keeps its own first day; the start time is the typed one only when the user changed it.
+      starts_at = f.all_day ? own.starts_at : `${own.starts_at.slice(0, 10)}T${(startChanged ? f.starts_at : own.starts_at).slice(11, 16)}`;
+      // The length is the one the form now shows.
+      ends_at = f.ends_at === null ? null : localOf(floating(starts_at) + (floating(f.ends_at) - floating(f.starts_at)), f.all_day);
     }
-    return { ...f, starts_at, ends_at, done: b.done };
+    return {
+      ...f,
+      title: f.title !== o.title ? f.title : b.title,
+      note: f.note !== o.note ? f.note : b.note,
+      starts_at,
+      ends_at,
+      done: b.done,
+    };
   }
 
   function toggleAllDay(to: boolean) {
@@ -246,14 +261,16 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
     if (occ) {
       // The form as typed must be a valid event on this occurrence's day before either scope is offered.
       if (!check({ ...f, rrule: null }, changedFields<EventFields>(b, f))) return;
-      let all: Partial<EventFields>;
+      let all: Partial<EventFields> | 'date-moved';
       try {
-        all = changedFields<EventFields>(b, seriesFields(f));
+        const sf = seriesFields(f);
+        all = sf === 'date-moved' ? sf : changedFields<EventFields>(b, sf);
       } catch (e) {
         setError(validationMessage(e));
         return;
       }
-      if (Object.keys(oncePatch(f)).length === 0 && Object.keys(all).length === 0) {
+      // A date move always changes this occurrence, so the question is still asked (只改这一次 may move it).
+      if (all !== 'date-moved' && Object.keys(oncePatch(f)).length === 0 && Object.keys(all).length === 0) {
         onClose();
         return;
       }
@@ -289,6 +306,10 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
   function saveAll() {
     setScope(null);
     const sf = seriesFields(fields());
+    if (sf === 'date-moved') {
+      setError('修改全部时不能改日期，请在重复设置里改');
+      return;
+    }
     const patch = changedFields<EventFields>(before.current!, sf);
     if (Object.keys(patch).length === 0) {
       onClose();

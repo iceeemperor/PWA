@@ -33,7 +33,9 @@ export function ScopeDialog({ label, choices, onCancel }: ScopeDialogProps) {
 
   function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (e.key === 'Escape') {
+      // Keep it from the editor's document listener, which would close the whole editor.
       e.preventDefault();
+      e.stopPropagation();
       onCancel();
       return;
     }

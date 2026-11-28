@@ -471,3 +471,108 @@ it('the scope dialog is keyboard-usable and traps focus like the editor', async 
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(await repo.get('events', e.id)).toMatchObject({ title: '周会' });
 });
+
+// --- Fix round 1 ---
+
+it('a note-only 修改全部 on an overridden occurrence leaves the series title alone', async () => {
+  const e = await weekly();
+  await setOccurrence(repo, await occurrenceOn(e, '2026-11-30'), { title: '只这次' });
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  expect(screen.getByLabelText('标题')).toHaveValue('只这次');
+  await userEvent.type(screen.getByLabelText('备注'), '带电脑');
+  const spy = vi.spyOn(repo, 'update');
+  await save();
+  await choose('修改范围', '修改全部');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(spy.mock.calls[0][2]).toEqual({ note: '带电脑' });
+  expect(await repo.get('events', e.id)).toMatchObject({ title: '例会', note: '带电脑' });
+});
+
+it('an overridden, moved occurrence saved with no edits asks nothing and writes nothing', async () => {
+  const e = await weekly();
+  await setOccurrence(repo, await occurrenceOn(e, '2026-11-30'), { title: '只这次', starts_at: '2026-12-01T15:00', ends_at: '2026-12-01T16:00' });
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  const update = vi.spyOn(repo, 'update');
+  const create = vi.spyOn(repo, 'create');
+  await save();
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(update).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('修改全部 refuses a move to another date and writes nothing', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  setValue('开始日期', '2026-12-01');
+  setValue('结束日期', '2026-12-01');
+  const update = vi.spyOn(repo, 'update');
+  await save();
+  await choose('修改范围', '修改全部');
+  expect(await screen.findByRole('alert')).toHaveTextContent('修改全部时不能改日期，请在重复设置里改');
+  expect(close).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(await repo.list('event_overrides')).toEqual([]);
+  expect(await repo.get('events', e.id)).toMatchObject({ starts_at: '2026-11-23T09:00', ends_at: '2026-11-23T10:00' });
+});
+
+it('a time-only 修改全部 changes every occurrence time and keeps the weekdays and UNTIL', async () => {
+  const rrule = 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE;UNTIL=20261216';
+  const e = await repo.create('events', { title: '例会', all_day: false, starts_at: '2026-11-23T09:00', ends_at: '2026-11-23T10:00', tz: 'Asia/Shanghai', rrule });
+  const datesBefore = occurrences(e, [], '2026-11-01', '2027-01-31').map((o) => o.occurrenceDate);
+  openOccurrence(e, await occurrenceOn(e, '2026-12-02'));
+  setValue('开始时间', '14:00');
+  setValue('结束时间', '15:30');
+  await save();
+  await choose('修改范围', '修改全部');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  const now = (await repo.get('events', e.id))!;
+  expect(now).toMatchObject({ starts_at: '2026-11-23T14:00', ends_at: '2026-11-23T15:30', rrule });
+  const after = occurrences(now, [], '2026-11-01', '2027-01-31');
+  expect(after.map((o) => o.occurrenceDate)).toEqual(datesBefore);
+  expect(datesBefore).toEqual(['2026-11-23', '2026-11-25', '2026-11-30', '2026-12-02', '2026-12-07', '2026-12-09', '2026-12-14', '2026-12-16']);
+  for (const o of after) {
+    expect(o.starts_at.slice(11)).toBe('14:00');
+    expect(o.ends_at?.slice(11)).toBe('15:30');
+  }
+});
+
+it('只改这一次 can still move this occurrence to another date', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  setValue('开始日期', '2026-12-01');
+  setValue('结束日期', '2026-12-01');
+  await save();
+  await choose('修改范围', '只改这一次');
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(await repo.list('event_overrides')).toMatchObject([{ occurrence_date: '2026-11-30', starts_at: '2026-12-01T09:00', ends_at: '2026-12-01T10:00' }]);
+  expect(await repo.get('events', e.id)).toMatchObject({ starts_at: '2026-11-23T09:00' });
+});
+
+it('Escape in the scope dialog stays there: it does not reach the document, and the editor ignores a handled Escape', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await retitle('周会');
+  await save();
+  const reached = vi.fn();
+  const listen = (ev: KeyboardEvent) => reached(ev.key);
+  document.addEventListener('keydown', listen);
+  try {
+    fireEvent.keyDown(within(scope('修改范围')).getByRole('button', { name: '只改这一次' }), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull());
+    expect(reached).not.toHaveBeenCalled();
+  } finally {
+    document.removeEventListener('keydown', listen);
+  }
+  // In a real browser React has re-rendered (the dialog is gone) before a bubbling event reaches the document.
+  // An Escape that something already handled must not close the editor then.
+  const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  handled.preventDefault();
+  document.dispatchEvent(handled);
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog', { name: '编辑事项' })).toBeInTheDocument();
+  expect(screen.getByLabelText('标题')).toHaveValue('周会');
+  // An unhandled Escape still closes it.
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(close).toHaveBeenCalledTimes(1);
+});
