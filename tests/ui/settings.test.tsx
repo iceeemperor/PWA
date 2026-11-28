@@ -416,3 +416,85 @@ describe('Settings: sync now', () => {
     expect(h.compareDocumentPosition(exp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
+
+describe('放弃 a failed change', () => {
+  const CONFIRM = '放弃后这项改动不会上传，本机会恢复成云端的版本';
+  let real: Services;
+  let pulls: number;
+
+  async function setup() {
+    const row = (title: string) => ({
+      id: id1, user_id: 'u', kind: 'todo', title, done: false, priority: 'normal', due_date: null, note: '', steps: [],
+      created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:00.000Z', deleted_at: null, purged_at: null, rev: 1,
+    });
+    pulls = 0;
+    const cloud = {
+      ...offlineCloud(),
+      pull: async (since: number) => {
+        pulls++;
+        return { rows: since < 1 ? [{ table: 'todos' as const, row: row('云端的版本') }] : [], has_more: false };
+      },
+    };
+    real = await createTestServices({ cloud });
+    await real.db.raw.put('todos', row('云端的版本'));
+    await real.db.setMeta('cursor', 1);
+    await real.repo.update('todos', id1, { title: '本机的修改' });
+    const [op] = (await real.db.raw.getAll('queue')) as QueuedOp[];
+    await real.db.raw.put('queue', { ...op, failed: { reason: 'bad priority' } });
+    return op.seq;
+  }
+  const open = (confirmFn: (m: string) => boolean) => render(<Settings services={real} confirmFn={confirmFn} />);
+
+  it('asks first, then discards, resets the cursor, syncs, and the server version comes back', async () => {
+    await setup();
+    const confirmFn = vi.fn(() => true);
+    open(confirmFn);
+    const btn = await screen.findByRole('button', { name: '放弃' });
+    await userEvent.click(btn);
+    expect(confirmFn).toHaveBeenCalledWith(CONFIRM);
+    expect(await screen.findByText('没有同步失败的改动')).toBeInTheDocument();
+    await settle(async () => (await real.repo.get('todos', id1))?.title === '云端的版本');
+    expect(await real.db.getMeta('cursor')).toBe(1);
+    expect(await real.db.raw.getAll('queue')).toEqual([]);
+  });
+
+  it('shows 已放弃，正在从云端恢复… while it runs and ignores a second tap', async () => {
+    await setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const discard = vi.spyOn(real.repo, 'discardFailed');
+    vi.spyOn(real.engine, 'sync').mockImplementation(async () => {
+      await gate;
+      return OK;
+    });
+    open(() => true);
+    const btn = await screen.findByRole('button', { name: '放弃' });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(await screen.findByText('已放弃，正在从云端恢复…')).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(screen.queryByText('已放弃，正在从云端恢复…')).toBeNull());
+    expect(discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancelling the question keeps the failed op', async () => {
+    await setup();
+    const discard = vi.spyOn(real.repo, 'discardFailed');
+    open(() => false);
+    await userEvent.click(await screen.findByRole('button', { name: '放弃' }));
+    expect(discard).not.toHaveBeenCalled();
+    expect(await real.repo.failedOps()).toHaveLength(1);
+    expect(screen.getByText('bad priority')).toBeInTheDocument();
+    expect(await real.db.getMeta('cursor')).toBe(1);
+    expect((await real.repo.get('todos', id1))?.title).toBe('本机的修改');
+  });
+
+  it('a failing discard shows the write error', async () => {
+    await setup();
+    vi.spyOn(real.repo, 'discardFailed').mockRejectedValue(new Error('x'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    open(() => true);
+    await userEvent.click(await screen.findByRole('button', { name: '放弃' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('操作失败，请重试');
+  });
+});

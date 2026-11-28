@@ -226,7 +226,8 @@ button:focus-visible {
   right: 16px;
   max-width: 520px;
   margin: 0 auto;
-  z-index: 20;
+  /* Above the editor backdrop (20) and the scope question (30), so an update can always be taken or dismissed. */
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -762,6 +763,12 @@ textarea:focus-visible {
   gap: 2px;
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
+}
+
+.failed-list button {
+  min-height: 44px;
+  min-width: 44px;
+  align-self: flex-start;
 }
 
 .failed-list li:last-child {

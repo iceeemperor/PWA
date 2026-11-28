@@ -71,3 +71,14 @@ it('the repeat settings wrap at 360px and every new control in the event editor 
   expect(px(ruleBody(css, '.weekday-buttons button'), 'min-width')).toBeGreaterThanOrEqual(44);
   expect(px(ruleBody(css, ".event-editor input[type='number']"), 'min-height')).toBeGreaterThanOrEqual(44);
 });
+
+it('the update prompt sits above an open editor', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  const z = (sel: string) => Number(/z-index:\s*(\d+)/.exec(ruleBody(css, sel))?.[1]);
+  expect(z('.update-prompt')).toBeGreaterThan(z('.modal-backdrop'));
+});
+
+it('the 放弃 button is at least 44px tall', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  expect(px(ruleBody(css, '.failed-list button'), 'min-height')).toBeGreaterThanOrEqual(44);
+});

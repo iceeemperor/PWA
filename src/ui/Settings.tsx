@@ -9,6 +9,7 @@ import type { ImportSummary, OpKind, QueuedOp, TableName } from '../domain/types
 import { CloudError, type CloudErrorKind } from '../sync/cloud';
 import type { SyncReport } from '../sync/engine';
 import { notifyExportRecorded } from './ExportReminder';
+import { useWriteAttempt, WriteError } from './write-error';
 import { TrashSection } from './TrashSection';
 import { WeatherSettings } from './WeatherSettings';
 
@@ -86,9 +87,14 @@ export interface SettingsProps {
   services: Services;
   /** Only tests pass this, to stub the city search. */
   weatherFetchFn?: typeof fetch;
+  /** Asks before discarding a failed change. Defaults to window.confirm; tests pass a stub. */
+  confirmFn?: (msg: string) => boolean;
 }
 
-export function Settings({ services, weatherFetchFn }: SettingsProps) {
+const defaultConfirm = (msg: string) => window.confirm(msg);
+const DISCARD_CONFIRM = '放弃后这项改动不会上传，本机会恢复成云端的版本';
+
+export function Settings({ services, weatherFetchFn, confirmFn = defaultConfirm }: SettingsProps) {
   const { db, repo, cloud, engine } = services;
   const [busy, setBusy] = useState<Busy>(null);
   const [scope, setScope] = useState<Scope>('all');
@@ -101,6 +107,9 @@ export function Settings({ services, weatherFetchFn }: SettingsProps) {
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const syncGuard = useRef(false);
+  const [discarding, setDiscarding] = useState(false);
+  const discardGuard = useRef(false);
+  const { error: discardError, attempt: attemptDiscard } = useWriteAttempt();
   // Same live-flag pattern as the failed-list loader: work that finishes after the page closed sets no state.
   const live = useRef(true);
   useEffect(() => {
@@ -150,6 +159,31 @@ export function Settings({ services, weatherFetchFn }: SettingsProps) {
     } finally {
       if (live.current) {
         setRetrying(false);
+        const ops = await repo.failedOps().catch(() => null);
+        if (live.current && ops) setFailed(ops);
+      }
+    }
+  }
+
+  /**
+   * Drops one failed change. The local copy goes with it when nothing else is queued for the record; the cursor is
+   * reset so the full pull brings the cloud's version back (only rows newer than the local copy are applied).
+   */
+  async function discardOne(seq: number) {
+    if (discardGuard.current) return;
+    if (!confirmFn(DISCARD_CONFIRM)) return;
+    discardGuard.current = true;
+    setDiscarding(true);
+    try {
+      const ok = await attemptDiscard(async () => {
+        await repo.discardFailed(seq);
+        await db.setMeta('cursor', 0);
+      });
+      if (ok) await syncBestEffort(engine);
+    } finally {
+      discardGuard.current = false;
+      if (live.current) {
+        setDiscarding(false);
         const ops = await repo.failedOps().catch(() => null);
         if (live.current && ops) setFailed(ops);
       }
@@ -306,6 +340,12 @@ export function Settings({ services, weatherFetchFn }: SettingsProps) {
 
       <div className="card">
         <h3>同步失败</h3>
+        {discarding && (
+          <p className="muted" role="status">
+            已放弃，正在从云端恢复…
+          </p>
+        )}
+        <WriteError error={discardError} />
         {failedLoaded && failed.length === 0 ? (
           <p className="muted">没有同步失败的改动</p>
         ) : (
@@ -322,6 +362,9 @@ export function Settings({ services, weatherFetchFn }: SettingsProps) {
                     {`${TABLE_TEXT[op.table] ?? op.table} · ${KIND_TEXT[op.kind] ?? op.kind}`}
                   </span>
                   <span>{op.failed?.reason}</span>
+                  <button type="button" disabled={discarding} onClick={() => void discardOne(op.seq)}>
+                    放弃
+                  </button>
                 </li>
               ))}
             </ul>

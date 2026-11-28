@@ -1,6 +1,7 @@
 import type { IDBPTransaction } from 'idb';
 import { newId as defaultNewId, isUuid } from '../domain/ids';
 import { isNetworkLikeMessage } from '../domain/network-errors';
+import { TABLES } from '../domain/types';
 import { contentKeys, defaultsOf } from '../domain/tables';
 import type {
   CommonFields,
@@ -110,6 +111,12 @@ export interface Repo {
    * Retrying an op the server really refused is harmless: the next sync marks it failed again.
    */
   retryFailed(o?: { onlyNetworkLike?: boolean }): Promise<number>;
+  /**
+   * Throws away one failed op, in one transaction. If no other pending or failed op is left for the same record, the
+   * local copy goes too, so the next full pull brings the server's version back. Throws when the op is missing or
+   * still pending (not failed). The caller resets the sync cursor and syncs.
+   */
+  discardFailed(seq: number): Promise<void>;
   /** Called after every successful write. Returns the unsubscribe function. */
   onChange(fn: () => void): () => void;
   search(q: string, o?: SearchOptions): Promise<SearchHit[]>;
@@ -343,6 +350,37 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       }
       if (count > 0) notify();
       return count;
+    },
+
+    async discardFailed(seq: number): Promise<void> {
+      let tx: WriteTx;
+      try {
+        tx = db.raw.transaction([...TABLES, QUEUE], 'readwrite');
+      } catch (cause) {
+        throw new LocalWriteError('Could not save to local storage', { cause });
+      }
+      tx.done.catch(() => {});
+      try {
+        const queue = tx.objectStore(QUEUE);
+        const op = (await queue.get(seq)) as QueuedOp | undefined;
+        if (!op) throw new Error(`No queued op ${seq}`);
+        if (op.failed === null) throw new Error(`Queued op ${seq} is pending, not failed`);
+        await queue.delete(seq);
+        const others = ((await queue.getAll()) as QueuedOp[]).some((o) => o.table === op.table && o.id === op.id);
+        if (!others) await tx.objectStore(op.table).delete(op.id);
+        await tx.done;
+      } catch (e) {
+        try {
+          tx.abort();
+        } catch {
+          // already finished or aborted
+        }
+        await tx.done.catch(() => {});
+        if (e instanceof LocalWriteError) throw e;
+        if (e instanceof Error && /^(No queued op|Queued op)/.test(e.message)) throw e;
+        throw new LocalWriteError('Could not save to local storage', { cause: e });
+      }
+      notify();
     },
 
     onChange(fn) {

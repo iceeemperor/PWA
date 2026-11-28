@@ -246,6 +246,38 @@ describe('repo', () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it('discardFailed removes only that failed op and, when nothing else is queued for the record, the local copy', async () => {
+    const a = await repo.create('todos', { title: 'a' });
+    const b = await repo.create('todos', { title: 'b' });
+    await markFailed(1, 'bad');
+    await markFailed(2, 'bad');
+    const told = vi.fn();
+    repo.onChange(told);
+    await repo.discardFailed(1);
+    expect(await repo.get('todos', a.id)).toBeUndefined();
+    expect(await db.raw.get('todos', a.id)).toBeUndefined();
+    expect(await repo.get('todos', b.id)).toBeDefined();
+    expect((await repo.failedOps()).map((o) => o.seq)).toEqual([2]);
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('discardFailed keeps the local copy while another op is queued for the record', async () => {
+    const a = await repo.create('todos', { title: 'a' });
+    await repo.update('todos', a.id, { title: 'a2' });
+    await markFailed(1, 'bad');
+    await repo.discardFailed(1);
+    expect(await repo.get('todos', a.id)).toBeDefined();
+    expect((await ops()).map((o) => o.seq)).toEqual([2]);
+  });
+
+  it('discardFailed refuses a pending (not failed) op and a missing one', async () => {
+    const a = await repo.create('todos', { title: 'a' });
+    await expect(repo.discardFailed(1)).rejects.toThrow();
+    await expect(repo.discardFailed(99)).rejects.toThrow();
+    expect(await ops()).toHaveLength(1);
+    expect(await repo.get('todos', a.id)).toBeDefined();
+  });
+
   it('retryFailed with nothing failed returns 0 and tells nobody', async () => {
     await repo.create('todos', { title: 'a' });
     const fn = vi.fn();
