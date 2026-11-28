@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isRepeating, occurrences, type Occurrence } from '../../src/calendar/expand';
 import { overrideId, restoreOccurrence, setOccurrence, uuidV5 } from '../../src/calendar/occurrence-writes';
-import { InvalidRecordError, RecordExistsError, type Repo } from '../../src/data/repo';
+import { InvalidRecordError, PurgedRecordError, RecordExistsError, type Repo } from '../../src/data/repo';
 import { isUuid } from '../../src/domain/ids';
 import type { EventRecord, OverrideRecord } from '../../src/domain/types';
 import type { CloudClient } from '../../src/sync/cloud';
-import { TEST_USER_A, createTestDb, type TestDb } from '../db/harness';
+import { TEST_USER_A, createTestDb, rowOf, trashAt, type TestDb } from '../db/harness';
 import { createDevice, type Device } from '../helpers/device';
 import { createPgliteCloud } from '../helpers/pglite-cloud';
 import { snapshot } from '../helpers/sync-helpers';
@@ -54,6 +54,13 @@ describe('overrideId', () => {
     expect('89ab').toContain(a[19]);
     expect(await overrideId(E, '2026-12-02')).not.toBe(a);
     expect(await overrideId(E.toUpperCase(), '2026-12-01')).toBe(a);
+  });
+  it('n = 0 keeps the existing ids; n > 0 names a fallback chain (known vectors)', async () => {
+    expect(await overrideId(E, '2026-12-01')).toBe('d67a2ee3-dfa4-5475-8e8f-fef54f4acd4d');
+    expect(await overrideId(E, '2026-12-01', 0)).toBe('d67a2ee3-dfa4-5475-8e8f-fef54f4acd4d');
+    expect(await overrideId(E, '2026-12-01', 1)).toBe('8f05df0c-1ad4-54b4-a1c7-3c8127d0ee35');
+    expect(await overrideId(E.toUpperCase(), '2026-12-01', 1)).toBe('8f05df0c-1ad4-54b4-a1c7-3c8127d0ee35');
+    expect(await overrideId(E, '2026-12-01', 2)).not.toBe(await overrideId(E, '2026-12-01', 1));
   });
 });
 
@@ -106,26 +113,47 @@ describe('setOccurrence', () => {
     await expect(setOccurrence(repo, o, { done: true })).rejects.toThrow('not a repeating event');
     expect(await overridesOf(repo)).toEqual([]);
   });
-  it('a purged (tombstone) override: does nothing and does not throw', async () => {
+  it('a tombstone override under a live event: ticking creates the n=1 override and the occurrence shows done', async () => {
     const e = await repo.create('events', DAILY);
-    const o = await occ(repo, e, '2026-12-03');
-    await setOccurrence(repo, o, { done: true });
-    const id = await overrideId(e.id, '2026-12-03');
-    const row = await d.db.raw.get('event_overrides', id);
-    await d.db.raw.put('event_overrides', { ...row, purged_at: '2026-12-04T00:00:00.000Z', done: false, title: null });
-    const before = (await d.db.raw.getAll('queue')).length;
-    await expect(setOccurrence(repo, o, { done: true })).resolves.toBeUndefined();
-    expect((await d.db.raw.getAll('queue')).length).toBe(before);
-    expect((await d.db.raw.get('event_overrides', id)).purged_at).not.toBeNull();
+    await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { done: true });
+    const id0 = await overrideId(e.id, '2026-12-03');
+    const row = await d.db.raw.get('event_overrides', id0);
+    // As the purge leaves it: content reset, so nothing links it to the event any more.
+    await d.db.raw.put('event_overrides', {
+      ...row, purged_at: '2026-12-04T00:00:00.000Z', deleted_at: '2026-12-04T00:00:00.000Z',
+      event_id: '00000000-0000-0000-0000-000000000000', done: false, title: null,
+    });
+    expect((await occ(repo, e, '2026-12-03')).done).toBe(false);
+    await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { done: true });
+    const id1 = await overrideId(e.id, '2026-12-03', 1);
+    expect(await overridesOf(repo)).toEqual([expect.objectContaining({ id: id1, event_id: e.id, occurrence_date: '2026-12-03', done: true })]);
+    expect((await occ(repo, e, '2026-12-03')).done).toBe(true);
+    expect((await d.db.raw.get('event_overrides', id0)).purged_at).not.toBeNull();
+    // The next write finds n=1 again and updates it.
+    await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { title: 'Retro' });
+    expect(await overridesOf(repo)).toEqual([expect.objectContaining({ id: id1, done: true, title: 'Retro' })]);
   });
-  it('a trashed override is treated like a purged one: nothing happens', async () => {
+  it('a trashed override counts as a tombstone: the write goes to the next id', async () => {
     const e = await repo.create('events', DAILY);
-    const o = await occ(repo, e, '2026-12-03');
-    await setOccurrence(repo, o, { done: true });
+    await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { done: true });
     await repo.remove('event_overrides', await overrideId(e.id, '2026-12-03'));
+    await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { cancelled: true });
+    expect(await overridesOf(repo)).toEqual([expect.objectContaining({ id: await overrideId(e.id, '2026-12-03', 1), cancelled: true })]);
+    expect((await occ(repo, e, '2026-12-03')).cancelled).toBe(true);
+  });
+  it('gives up with PurgedRecordError after 20 dead ids, writing nothing', async () => {
+    const e = await repo.create('events', DAILY);
+    for (let n = 0; n < 20; n++) {
+      await d.db.raw.put('event_overrides', {
+        id: await overrideId(e.id, '2026-12-03', n), event_id: '00000000-0000-0000-0000-000000000000', occurrence_date: '2026-12-03',
+        done: false, cancelled: false, title: null, starts_at: null, ends_at: null, note: null, created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-04T00:00:00.000Z', deleted_at: '2026-12-04T00:00:00.000Z', purged_at: '2026-12-04T00:00:00.000Z', rev: n + 1,
+      });
+    }
     const before = (await d.db.raw.getAll('queue')).length;
-    await expect(setOccurrence(repo, o, { done: false })).resolves.toBeUndefined();
+    await expect(setOccurrence(repo, await occ(repo, e, '2026-12-03'), { done: true })).rejects.toThrow(PurgedRecordError);
     expect((await d.db.raw.getAll('queue')).length).toBe(before);
+    expect(await overridesOf(repo)).toEqual([]);
   });
   it('throws when the parent event is trashed or purged locally', async () => {
     const e = await repo.create('events', DAILY);
@@ -151,6 +179,16 @@ describe('restoreOccurrence', () => {
     await setOccurrence(repo, await occ(repo, e, '2026-12-03'), { done: true, cancelled: true, title: 'X', note: 'n', starts_at: '2026-12-03T10:00', ends_at: '2026-12-03T10:30' });
     await restoreOccurrence(repo, await occ(repo, e, '2026-12-03'));
     expect((await overridesOf(repo))[0]).toMatchObject({ cancelled: false, done: true, title: null, note: null, starts_at: null, ends_at: null });
+  });
+  it('targets the live override for (event, date), whatever its id', async () => {
+    const e = await repo.create('events', DAILY);
+    // A live override under a fallback id while the n=0 id is unknown here (its tombstone not pulled yet, say).
+    const id3 = await overrideId(e.id, '2026-12-03', 3);
+    await repo.create('event_overrides', { event_id: e.id, occurrence_date: '2026-12-03', cancelled: true, title: 'X' }, { id: id3 });
+    expect((await occ(repo, e, '2026-12-03')).cancelled).toBe(true);
+    await restoreOccurrence(repo, await occ(repo, e, '2026-12-03'));
+    expect(await overridesOf(repo)).toEqual([expect.objectContaining({ id: id3, cancelled: false, title: null })]);
+    expect((await occ(repo, e, '2026-12-03')).cancelled).toBe(false);
   });
 });
 
@@ -201,6 +239,43 @@ describe('two devices', () => {
       const list = await overridesOf(x.repo);
       expect(list).toHaveLength(1);
       expect(list[0]).toMatchObject({ id, done: true, title: 'Retro' });
+    }
+    expect(await snapshot(a)).toEqual(await snapshot(b));
+  });
+
+  it('both pulled the n=0 tombstone (purge, then restore-import of the event); both write offline; one live override n=1 with both fields', async () => {
+    await setOccurrence(a.repo, await occ(a.repo, e, '2026-12-03'), { done: true });
+    await a.engine.sync();
+    await a.repo.remove('events', e.id);
+    await a.engine.sync();
+    await trashAt(t, e.id, 40, 'events');
+    await t.asRole('postgres');
+    await t.pg.query('select purge_expired()'); // cron: no user
+    const id0 = await overrideId(e.id, '2026-12-03');
+    expect((await rowOf(t, id0, 'event_overrides')).purged_at).not.toBeNull();
+    // An older backup that holds the event but not the override, imported with 同时找回已被永久清除的记录.
+    const fileEvent = {
+      id: e.id, title: e.title, all_day: e.all_day, starts_at: e.starts_at, ends_at: e.ends_at, tz: e.tz, note: e.note,
+      important: e.important, done: e.done, rrule: e.rrule, created_at: e.created_at, updated_at: e.updated_at, deleted_at: null,
+    };
+    await t.asUser(TEST_USER_A);
+    await t.pg.query('select import_backup($1::jsonb, true)', [JSON.stringify({ tables: { todos: [], events: [fileEvent], event_overrides: [] } })]);
+    for (const x of [a, b, a, b]) await x.engine.sync();
+    for (const x of [a, b]) {
+      expect(await x.repo.get('events', e.id)).toBeDefined();
+      expect((await x.db.raw.get('event_overrides', id0)).purged_at).not.toBeNull();
+    }
+
+    await setOccurrence(a.repo, await occ(a.repo, e, '2026-12-03'), { done: true });
+    await setOccurrence(b.repo, await occ(b.repo, e, '2026-12-03'), { title: 'Retro' });
+    for (const x of [a, b, a, b]) await x.engine.sync();
+    const id1 = await overrideId(e.id, '2026-12-03', 1);
+    await t.asRole('postgres');
+    const server = await t.pg.query('select id, done, title from event_overrides where purged_at is null and deleted_at is null');
+    expect(server.rows).toEqual([{ id: id1, done: true, title: 'Retro' }]);
+    for (const x of [a, b]) {
+      expect(await overridesOf(x.repo)).toEqual([expect.objectContaining({ id: id1, done: true, title: 'Retro' })]);
+      expect(await occ(x.repo, e, '2026-12-03')).toMatchObject({ done: true, title: 'Retro' });
     }
     expect(await snapshot(a)).toEqual(await snapshot(b));
   });
