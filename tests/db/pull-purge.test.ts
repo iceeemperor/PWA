@@ -323,6 +323,29 @@ describe('pull_changes and purge_expired: events (stage 2)', () => {
   });
 });
 
+describe('pull_changes and purge_expired: event_overrides (stage 3)', () => {
+  async function pushTo(uid: string, table: string, id: string, fields: Row): Promise<Row> {
+    await t.asUser(uid);
+    const op = { op_id: randomUUID(), id, kind: 'insert', base_rev: null, fields };
+    return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', [table, JSON.stringify(op)])).rows[0].r;
+  }
+  it('one purge run turns an event and its overrides into tombstones, each with a new rev, and the pull carries all of them', async () => {
+    const ev = randomUUID(); const o1 = randomUUID(); const o2 = randomUUID();
+    expect((await pushTo(A, 'events', ev, { title: 'r', all_day: true, starts_at: '2026-11-30', rrule: 'FREQ=DAILY;INTERVAL=1' })).status).toBe('applied');
+    expect((await pushTo(A, 'event_overrides', o1, { event_id: ev, occurrence_date: '2026-12-01', done: true })).status).toBe('applied');
+    expect((await pushTo(A, 'event_overrides', o2, { event_id: ev, occurrence_date: '2026-12-02', cancelled: true, note: 'n' })).status).toBe('applied');
+    await trashAtRaw(t, ev, 31, 'events');
+    const cursor = Number((await rowOfRaw(t, ev, 'events')).rev);
+    await purgeAsCron();
+    const p = await pull(A, cursor, 100);
+    expect(p.rows.map(r => [r.table, r.row.id]).sort()).toEqual([['event_overrides', o1], ['event_overrides', o2], ['events', ev]].sort());
+    for (const r of p.rows) expect(r.row.purged_at, r.row.id).toEqual(expect.any(String));
+    expect(p.rows.filter(r => r.table === 'event_overrides').map(r => r.row))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ event_id: '00000000-0000-0000-0000-000000000000', occurrence_date: '', done: false, cancelled: false, note: null })]));
+    expect(ids(await pull(B, 0, 100))).toEqual([]);
+  });
+});
+
 describe('purge_expired: beyond the brief', () => {
   it('purges what was trashed 30 days and 1 hour ago, leaves 29 days and 23 hours', async () => {
     const [young, old] = await seed(A, 2);

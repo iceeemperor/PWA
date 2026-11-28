@@ -231,6 +231,32 @@ describe('import_backup: events (stage 2)', () => {
   });
 });
 
+describe('import_backup: event_overrides (stage 3)', () => {
+  const ev = (id: string, over: Row = {}): Row => ({
+    id, title: 'r', all_day: true, starts_at: '2026-11-30', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', deleted_at: null, ...over });
+  const ov = (id: string, eventId: string, over: Row = {}): Row => ({
+    id, event_id: eventId, occurrence_date: '2026-11-30', done: true, deleted_at: null, ...over });
+
+  it('a file listing overrides before events imports in the fixed order and sums every reason', async () => {
+    const e1 = randomUUID(); const o1 = randomUUID(); const o2 = randomUUID();
+    // A purged event with one override, both tombstones, already in the cloud.
+    await impRaw(A, { tables: { events: [ev(e1)], event_overrides: [ov(o1, e1)] } });
+    await t.asRole('postgres');
+    await t.pg.query(`update events set deleted_at = now() - interval '31 days' where id = $1`, [e1]);
+    await purgeAsCron();
+    expect((await rowOfRaw(t, o1, 'event_overrides')).purged_at).not.toBeNull();
+    // A new event e2 whose override comes first in the file.
+    const e2 = randomUUID(); const o3 = randomUUID();
+    const r = await impRaw(A, { tables: {
+      event_overrides: [ov(o3, e2), ov(o1, e1), ov(o2, e1, { occurrence_date: '2026-12-07' })],
+      todos: [row({ id: id1 })],
+      events: [ev(e2), ev(e1)],
+    } });
+    expect(r).toEqual({ added: 3, restored: 0, skipped: { purged: 1, purged_parent: 2 } });
+    expect(await rowOfRaw(t, o3, 'event_overrides')).toMatchObject({ event_id: e2, done: true, purged_at: null });
+  });
+});
+
 describe('import_backup: server-managed keys and the setting (F7)', () => {
   it('garbage in user_id, rev and purged_at is ignored, not an abort (add and restore)', async () => {
     const garbage = { user_id: 'not-a-uuid', rev: 'abc', purged_at: 'whenever' };

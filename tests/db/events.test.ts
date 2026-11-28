@@ -257,7 +257,10 @@ describe('every sync table: SQL defaults equal TABLE_DEFAULTS', () => {
   it.each(['todos', 'events'] as const)('%s: a minimal row, purged, holds exactly TABLE_DEFAULTS', async (table) => {
     await t.asRole('postgres');
     const listed = (await t.pg.query<{ name: string }>('select name from sync_tables order by name')).rows.map(r => r.name);
-    expect(listed).toEqual(['events', 'todos']);
+    // Only the sync tables TABLE_DEFAULTS knows yet. event_overrides gets its entry in Task 3; until then
+    // event-overrides.test.ts checks its SQL defaults against a literal.
+    const SKIPPED = ['event_overrides']; // Task 3 removes this skip
+    expect(listed.filter(n => !SKIPPED.includes(n))).toEqual(Object.keys(TABLE_DEFAULTS).sort());
     // Only the required fields: id and owner. purged_at is set so the content CHECKs (title not blank) do not apply.
     await t.pg.query(`insert into ${table} (id, user_id, purged_at) values ($1, $2, now())`, [id, A]);
     const row = await rowOfRaw(t, id, table);

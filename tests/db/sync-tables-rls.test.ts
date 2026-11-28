@@ -9,7 +9,7 @@ afterEach(async () => { await t.pg.close(); });
 it('every table in sync_tables has RLS enabled and one policy per command', async () => {
   await t.asRole('postgres');
   const names = (await t.pg.query<{ name: string }>('select name from sync_tables order by name')).rows.map(r => r.name);
-  expect(names).toEqual(['events', 'todos']);
+  expect(names).toEqual(['event_overrides', 'events', 'todos']);
   for (const name of names) {
     const rls = (await t.pg.query<{ on: boolean }>(
       `select c.relrowsecurity as on from pg_class c join pg_namespace n on n.oid = c.relnamespace
