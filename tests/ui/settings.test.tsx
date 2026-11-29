@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Services } from '../../src/app/services';
+import { strFromU8, unzipSync } from 'fflate';
 import { buildMarkdownZip } from '../../src/backup/export-markdown';
 import { saveFile } from '../../src/backup/save-file';
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportSummary, type QueuedOp } from '../../src/domain/types';
@@ -253,6 +254,37 @@ describe('Settings: edges', () => {
     expect(buildMarkdownZip).toHaveBeenCalledWith({ notes: [], journal: [] }, 'all');
     expect(vi.mocked(saveFile).mock.calls[0][1].type).toBe('application/zip');
     expect(await db.getMeta('last_export_at')).toBeUndefined();
+  });
+
+  it('the Markdown zip contains the live notes and memos, not the trashed ones', async () => {
+    await repo.create('notes', { kind: 'note', title: '计划', body: '正文一' });
+    await repo.create('notes', { kind: 'note', title: '归档的', body: '正文二', archived: true });
+    await repo.create('notes', { kind: 'memo', body: '买牛奶' });
+    const gone = await repo.create('notes', { kind: 'note', title: '删掉的', body: '不要' });
+    await repo.remove('notes', gone.id);
+    const goneMemo = await repo.create('notes', { kind: 'memo', body: '删掉的备忘' });
+    await repo.remove('notes', goneMemo.id);
+    renderSettings();
+    await clickText('导出 Markdown');
+    await waitFor(() => expect(saveFile).toHaveBeenCalled());
+    const files = unzipSync(new Uint8Array(await vi.mocked(saveFile).mock.calls[0][1].arrayBuffer()));
+    const names = Object.keys(files).sort();
+    expect(names).toHaveLength(3);
+    expect(names.filter((n) => n.startsWith('notes/') && n.endsWith('.md'))).toHaveLength(2);
+    expect(names).toContain('memos.md');
+    const all = names.map((n) => strFromU8(files[n])).join('\n');
+    expect(all).toContain('正文一');
+    expect(all).toContain('正文二');
+    expect(strFromU8(files['memos.md'])).toBe('- 买牛奶\n');
+    expect(all).not.toContain('不要');
+    expect(all).not.toContain('删掉的备忘');
+  });
+
+  it('the import result shows 同一次已有较新的记录 for occurrence_taken', async () => {
+    cloud.importBackup.mockResolvedValue({ added: 1, restored: 0, skipped: { occurrence_taken: 2 } });
+    renderSettings();
+    await pickFile(goodFile());
+    expect(await screen.findByText(/同一次已有较新的记录 2 条/)).toBeInTheDocument();
   });
 
   it('passes the restore-purged choice, groups skips by reason and syncs after importing', async () => {

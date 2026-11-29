@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 /** Creates a record and puts it in the trash with a chosen deleted_at. */
-async function trash(t: 'todos' | 'events', fields: Record<string, unknown>, deletedAt: string, extra: Record<string, unknown> = {}) {
+async function trash(t: 'todos' | 'events' | 'notes', fields: Record<string, unknown>, deletedAt: string, extra: Record<string, unknown> = {}) {
   const rec = await services.repo.create(t, fields as never);
   const stored = await services.db.raw.get(t, rec.id);
   await services.db.raw.put(t, { ...stored!, deleted_at: deletedAt, ...extra });
@@ -42,6 +42,34 @@ describe('daysUntilPurge', () => {
 });
 
 describe('TrashSection', () => {
+  it('the trash lists 备忘 and 笔记 with their text, and restores them', async () => {
+    await trash('notes', { kind: 'memo', body: '买牛奶\n第二行' }, '2026-11-20T04:00:00Z');
+    await trash('notes', { kind: 'memo', body: '' }, '2026-11-19T04:00:00Z');
+    await trash('notes', { kind: 'note', title: '计划', body: '## 正文' }, '2026-11-18T04:00:00Z');
+    await trash('notes', { kind: 'note', body: '## 没标题的笔记\n更多' }, '2026-11-17T04:00:00Z');
+    await trash('notes', { kind: 'note', title: '', body: '' }, '2026-11-16T04:00:00Z');
+    render(<TrashSection services={services} />);
+    await screen.findByText('买牛奶');
+    expect(screen.getByText('备忘')).toBeTruthy();
+    expect(screen.getByText('笔记')).toBeTruthy();
+    expect(screen.getAllByTestId('trash-memo-title').map((n) => n.textContent)).toEqual(['买牛奶', '无标题']);
+    expect(screen.getAllByTestId('trash-note-title').map((n) => n.textContent)).toEqual(['计划', '没标题的笔记', '无标题']);
+    expect(screen.queryByText('回收站是空的')).toBeNull();
+    const row = screen.getByText('买牛奶').closest('li')!;
+    await userEvent.click(within(row).getByRole('button', { name: '恢复' }));
+    await waitFor(async () => expect((await services.repo.list('notes')).map((n) => n.body)).toEqual(['买牛奶\n第二行']));
+    await waitFor(() => expect(screen.queryByText('买牛奶')).toBeNull());
+  });
+
+  it('a purged note shows 已被永久清除 when restored', async () => {
+    await trash('notes', { kind: 'note', title: '没了' }, '2026-11-20T04:00:00Z');
+    render(<TrashSection services={services} />);
+    await screen.findByText('没了');
+    vi.spyOn(services.repo, 'restore').mockRejectedValue(new PurgedRecordError('gone'));
+    await userEvent.click(screen.getByRole('button', { name: '恢复' }));
+    expect(await screen.findByText('已被永久清除')).toBeTruthy();
+  });
+
   it('lists trashed todos and events under 待办 and 日历, with days left, newest first', async () => {
     await trash('todos', { title: '旧待办' }, '2026-11-13T04:00:00Z');
     await trash('todos', { title: '新待办' }, '2026-11-20T04:00:00Z');

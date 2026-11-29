@@ -205,6 +205,32 @@ button:focus-visible {
   z-index: 5;
 }
 
+.sync-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sync-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  font-size: 14px;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border-radius: 6px;
+  padding: 0 8px;
+}
+
+.sync-notice .link {
+  min-height: 44px;
+  min-width: 44px;
+  font-weight: 600;
+}
+
 .sync-banner {
   font-size: 14px;
   color: var(--muted);

@@ -237,8 +237,9 @@ export function Settings({ services, weatherFetchFn, confirmFn = defaultConfirm 
     setBusy('markdown');
     setExportMsg(null);
     try {
-      // Stage 1 has no notes or journal tables yet.
-      const zip = buildMarkdownZip({ notes: [], journal: [] }, scope);
+      // Live notes and memos only (archived ones are normal content). The journal arrives in stage 5.
+      const notes = await repo.list('notes');
+      const zip = buildMarkdownZip({ notes, journal: [] }, scope);
       const blob = new Blob([zip as BlobPart], { type: 'application/zip' });
       await saveFile(`productivity-app-markdown-${today()}.zip`, blob);
       // Not recorded as an export: only the full JSON backup can be imported back (spec 7.1).

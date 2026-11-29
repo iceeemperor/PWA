@@ -3,6 +3,7 @@ import type { Services } from '../app/services';
 import { isRepeating, occurrences, type Occurrence } from '../calendar/expand';
 import { restoreOccurrence } from '../calendar/occurrence-writes';
 import { PurgedRecordError } from '../data/repo';
+import { firstLine } from '../notes/markdown';
 import type { EventRecord, OverrideRecord, TableName } from '../domain/types';
 import { useLiveRecords } from './useLiveRecords';
 import { writeErrorMessage } from './write-error';
@@ -66,6 +67,7 @@ export function TrashSection({ services }: { services: Services }) {
   const { repo, engine } = services;
   const todos = useLiveRecords(repo, engine, 'todos', { trashed: true });
   const events = useLiveRecords(repo, engine, 'events', { trashed: true });
+  const notes = useLiveRecords(repo, engine, 'notes', { trashed: true });
   const liveEvents = useLiveRecords(repo, engine, 'events');
   const overrides = useLiveRecords(repo, engine, 'event_overrides');
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +81,9 @@ export function TrashSection({ services }: { services: Services }) {
   });
   const todoRows = todos.map((r) => toRow(r, r.kind === 'goal')).sort(byNewest);
   const eventRows = events.map((r) => toRow(r, false)).sort(byNewest);
+  const noteTitle = (n: (typeof notes)[number]) => (n.kind === 'memo' ? firstLine(n.body) : n.title.trim() || firstLine(n.body));
+  const memoRows = notes.filter((n) => n.kind === 'memo').map((n) => toRow({ ...n, title: noteTitle(n) }, false)).sort(byNewest);
+  const noteRows = notes.filter((n) => n.kind === 'note').map((n) => toRow({ ...n, title: noteTitle(n) }, false)).sort(byNewest);
   const occurrenceRows = cancelledOccurrences(liveEvents, overrides);
 
   async function restore(t: TableName, id: string) {
@@ -110,7 +115,7 @@ export function TrashSection({ services }: { services: Services }) {
           {error}
         </p>
       )}
-      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 ? (
+      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 && memoRows.length === 0 && noteRows.length === 0 ? (
         <p className="muted">回收站是空的</p>
       ) : (
         <>
@@ -127,6 +132,8 @@ export function TrashSection({ services }: { services: Services }) {
               </li>
             ))}
           </TrashGroup>
+          <TrashGroup label="备忘" t="notes" rows={memoRows} now={now} onRestore={restore} />
+          <TrashGroup label="笔记" t="notes" rows={noteRows} now={now} onRestore={restore} />
         </>
       )}
     </div>
@@ -159,7 +166,7 @@ function TrashGroup({
           return (
             <li key={r.id}>
               <div className="trash-main">
-                <span data-testid={`trash-${t === 'todos' ? 'todo' : 'event'}-title`}>{r.title || '无标题'}</span>
+                <span data-testid={`trash-${t === 'todos' ? 'todo' : t === 'notes' ? (label === '备忘' ? 'memo' : 'note') : 'event'}-title`}>{r.title || '无标题'}</span>
                 {r.goal && <span className="tag">目标</span>}
                 <span className="muted">{dateText(r.deletedAt)}</span>
                 <span className="muted">{left === 0 ? '即将清除' : `还剩 ${left} 天`}</span>

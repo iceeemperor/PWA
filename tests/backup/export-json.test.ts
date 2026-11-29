@@ -71,6 +71,25 @@ describe('buildBackup', () => {
     }
   });
 
+  it('exports notes and memos, trashed ones included, tombstones left out', async () => {
+    const live = await repo.create('notes', { kind: 'note', title: 'a', body: 'x', labels: ['工作'] });
+    const memo = await repo.create('notes', { kind: 'memo', body: '备忘' });
+    await repo.remove('notes', memo.id);
+    const dead = await repo.create('notes', { kind: 'note', title: 'c' });
+    const row = await db.raw.get('notes', dead.id);
+    await db.raw.put('notes', { ...row, title: '', body: '', purged_at: '2026-11-05T11:00:00.000Z' });
+    const f = await buildBackup(db);
+    expect(f.tables.notes.map((r) => r.id).sort()).toEqual([live.id, memo.id].sort());
+    for (const r of f.tables.notes) {
+      expect(r).not.toHaveProperty('user_id');
+      expect(r).not.toHaveProperty('rev');
+      expect(r).not.toHaveProperty('purged_at');
+    }
+    expect(f.tables.notes.find((r) => r.id === memo.id)!.deleted_at).not.toBeNull();
+    expect(f.tables.notes.find((r) => r.id === live.id)).toMatchObject({ kind: 'note', labels: ['工作'] });
+    expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
+  });
+
   it('exports events, trashed ones included, tombstones left out', async () => {
     const live = await repo.create('events', { title: 'a', starts_at: '2026-11-23' });
     const gone = await repo.create('events', { title: 'b', starts_at: '2026-11-24' });

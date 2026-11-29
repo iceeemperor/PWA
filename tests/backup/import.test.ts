@@ -99,6 +99,22 @@ describe('importBackup: the brief', () => {
     const c = await device('c', cloudB); await c.engine.sync();
     expect((await exportable(c)).event_overrides).toEqual([]);
   });
+  it('a full backup carries notes (trashed included) and imports back as all skipped', async () => {
+    const a = await device('a', cloudA);
+    await a.repo.create('notes', { kind: 'note', title: '笔记', body: '正文' });
+    const m = await a.repo.create('notes', { kind: 'memo', body: '备忘' });
+    await a.repo.remove('notes', m.id);
+    await a.engine.sync();
+    const text = JSON.stringify(await buildBackup(a.db));
+    expect(JSON.parse(text).tables.notes).toHaveLength(2);
+    const again = await importBackup(cloudA, text, { restorePurged: false });
+    expect(again).toMatchObject({ ok: true, summary: { added: 0, skipped: { exists: 2 } } });
+    const first = await importBackup(cloudB, text, { restorePurged: false });
+    expect(first).toMatchObject({ ok: true, summary: { added: 2 } });
+    const c = await device('c', cloudB);
+    await c.engine.sync();
+    expect((await exportable(c)).notes).toEqual((await exportable(a)).notes);
+  });
   it('importing the same file twice skips everything the second time', async () => {
     const { text } = await exportFromA();
     await importBackup(cloudB, text, { restorePurged: false }); const r = await importBackup(cloudB, text, { restorePurged: false });

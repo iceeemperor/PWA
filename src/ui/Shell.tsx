@@ -103,7 +103,16 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
       </nav>
       <div className="main">
         <header className="topbar">
-          <SyncBanner status={status} />
+          <SyncBanner
+            status={status}
+            onShowConflicts={() => {
+              // Unmounting an open editor saves what it holds, as when leaving it any other way.
+              setOpenNoteId(null);
+              setNotesFilter({ label: null, conflicts: true, archived: false });
+              setTab('notes');
+            }}
+            onDismiss={(kind) => engine.dismissNotices(kind)}
+          />
           <button type="button" className="link" disabled={signOutBusy} onClick={() => void signOut()}>
             退出登录
           </button>
