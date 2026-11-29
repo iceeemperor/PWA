@@ -45,6 +45,22 @@ describe('notes: conflict copies', () => {
     expect(await rowOfRaw(t, N1, 'notes')).toMatchObject({ body: 'v2 from pc' });
   });
 
+  it('a copy keeps the labels of the note it was copied from, but not its colour, pin or archive', async () => {
+    const a = await push('notes', { kind: 'insert', id: N1,
+      fields: { kind: 'note', title: '周报', body: 'v1', labels: ['工作', '周报'], color: 'red', pinned: true, archived: true } });
+    await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v2 from phone' } });
+    await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v2 from pc' } });
+    expect(await copiesOf()).toMatchObject([{ body: 'v2 from phone', labels: ['工作', '周报'], color: null, pinned: false, archived: false }]);
+  });
+
+  it('a copy of an edit to a trashed note keeps the stored labels', async () => {
+    const a = await push('notes', { kind: 'insert', id: N1, fields: { title: 't', body: 'v1', labels: ['生活'] } });
+    await push('notes', { kind: 'delete', id: N1, base_rev: a.rev, fields: {} });
+    expect(await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'late edit' } }))
+      .toMatchObject({ status: 'dropped_trashed', copies: 1 });
+    expect(await copiesOf()).toMatchObject([{ body: 'late edit', labels: ['生活'] }]);
+  });
+
   it('a plain update (right base_rev) makes no copy and reports copies 0', async () => {
     const a = await push('notes', { kind: 'insert', id: N1, fields: { body: 'v1' } });
     const r = await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v2' } });

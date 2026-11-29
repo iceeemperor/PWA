@@ -185,6 +185,8 @@ describe('Settings placement', () => {
     const names = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
     expect(names.indexOf('同步')).toBeGreaterThanOrEqual(0);
     expect(names.indexOf('天气')).toBe(names.indexOf('同步') + 1);
-    expect(names.indexOf('导出')).toBe(names.indexOf('天气') + 1);
+    // 笔记 (the note open mode, stage 4) sits between 天气 and 导出.
+    expect(names.indexOf('笔记')).toBe(names.indexOf('天气') + 1);
+    expect(names.indexOf('导出')).toBe(names.indexOf('笔记') + 1);
   });
 });

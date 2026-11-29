@@ -1244,7 +1244,8 @@ button.restore {
   overflow-wrap: anywhere;
 }
 
-/* Memos and notes: the six card colours (light first, dark below). */
+/* Memos and notes: the six card colours. The app has one (light) theme, so these never switch with the system's dark
+   mode: dark card colours under dark page text were unreadable on a computer set to dark mode. */
 :root {
   --note-red: #fde4e4;
   --note-orange: #fdebd8;
@@ -1252,17 +1253,6 @@ button.restore {
   --note-green: #e0f3e1;
   --note-blue: #dfeafc;
   --note-purple: #ece3f9;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --note-red: #5a2b2b;
-    --note-orange: #5a3f25;
-    --note-yellow: #55501f;
-    --note-green: #274a2b;
-    --note-blue: #26405f;
-    --note-purple: #43305e;
-  }
 }
 
 .note-red {

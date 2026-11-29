@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import type { Services } from '../app/services';
 import type { NoteRecord } from '../domain/types';
 import { firstLine } from '../notes/markdown';
+import { readOpenMode } from '../notes/open-mode';
 import { NoteEditor } from './NoteEditor';
 import type { NotesFilter } from './Shell';
 import { useLiveRecords } from './useLiveRecords';
@@ -51,6 +52,7 @@ export function NotesPage({ services, filter, onFilterChange, openId, onOpen }: 
         repo={repo}
         engine={engine}
         noteId={openId === 'new' ? null : openId}
+        openMode={() => readOpenMode(services.db)}
         onClose={() => onOpen(null)}
         onCreated={(id) => {
           // Left meanwhile (another note opened, or the list shown): the note is created, the editor stays closed.

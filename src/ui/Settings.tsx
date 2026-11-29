@@ -11,6 +11,7 @@ import type { SyncReport } from '../sync/engine';
 import { notifyExportRecorded } from './ExportReminder';
 import { useWriteAttempt, WriteError } from './write-error';
 import { TrashSection } from './TrashSection';
+import { NoteOpenSettings } from './NoteOpenSettings';
 import { WeatherSettings } from './WeatherSettings';
 
 type Scope = 'all' | 'journal';
@@ -295,6 +296,8 @@ export function Settings({ services, weatherFetchFn, confirmFn = defaultConfirm 
       </div>
 
       <WeatherSettings db={db} fetchFn={weatherFetchFn} />
+
+      <NoteOpenSettings db={db} />
 
       <div className="card">
         <h3>导出</h3>

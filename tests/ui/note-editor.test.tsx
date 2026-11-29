@@ -196,6 +196,26 @@ it('the own save coming back (same title and body, higher rev) only moves the re
   expect(update.mock.calls[1][3]).toEqual({ baseRev: 4 });
 });
 
+it('the device open mode: 总是先编辑 opens a note with a body for editing; 总是先预览 opens it in preview', async () => {
+  const a = await seed({ title: 'a', body: '# 你好' });
+  const r = render(<NoteEditor repo={s.repo} engine={s.engine} noteId={a.id} onClose={onClose} openMode={async () => 'edit'} />);
+  expect(await screen.findByLabelText('正文')).toHaveValue('# 你好');
+  expect(screen.queryByRole('heading', { name: '你好' })).toBeNull();
+  r.unmount();
+  render(<NoteEditor repo={s.repo} engine={s.engine} noteId={a.id} onClose={onClose} openMode={async () => 'preview'} />);
+  expect(await screen.findByRole('heading', { name: '你好' })).toBeInTheDocument();
+});
+
+it('an empty note opens for editing whatever the open mode, and a failed mode read counts as auto', async () => {
+  const b = await seed({ title: 'b', body: '' });
+  const r = render(<NoteEditor repo={s.repo} engine={s.engine} noteId={b.id} onClose={onClose} openMode={async () => 'preview'} />);
+  expect(await screen.findByLabelText('正文')).toHaveValue('');
+  r.unmount();
+  const a = await seed({ title: 'a', body: '# 你好' });
+  render(<NoteEditor repo={s.repo} engine={s.engine} noteId={a.id} onClose={onClose} openMode={() => Promise.reject(new Error('x'))} />);
+  expect(await screen.findByRole('heading', { name: '你好' })).toBeInTheDocument();
+});
+
 it('opens in preview when the body is not empty, in edit mode when it is', async () => {
   const a = await seed({ title: 'a', body: '# 你好' });
   const r = open(a.id);
@@ -288,10 +308,15 @@ it('undoing the typing kept over a remote change takes the remote version and wr
 
 describe('unsaved labels do not count against a remote title or body change', () => {
   it('typed labels: the remote body replaces the text, no notice, the labels stay and save on the new rev', async () => {
+    // Fake timers: with real ones a slow run let the 0.8 s autosave save the labels before the pull landed, so the
+    // case under test (labels still unsaved when the remote change arrives) was not reached.
+    fake();
     const n = await seed({ title: 't', body: '', labels: ['旧'] }, 3);
     const update = vi.spyOn(s.repo, 'update');
     open(n.id);
-    fireEvent.change(await screen.findByLabelText('标签'), { target: { value: '新' } });
+    // The box is disabled until the note has loaded (a user cannot type into it before that).
+    await waitFor(() => expect(screen.getByLabelText('标签')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('标签'), { target: { value: '新' } });
     await pull({ ...n, title: 'their title', body: 'remote', rev: 5 });
     await waitFor(() => expect(screen.getByLabelText('正文')).toHaveValue('remote'));
     expect(screen.getByLabelText('标题')).toHaveValue('their title');
@@ -310,7 +335,8 @@ describe('unsaved labels do not count against a remote title or body change', ()
     const update = vi.spyOn(s.repo, 'update');
     open(n.id);
     const bad = 'x'.repeat(51);
-    fireEvent.change(await screen.findByLabelText('标签'), { target: { value: bad } });
+    await waitFor(() => expect(screen.getByLabelText('标签')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('标签'), { target: { value: bad } });
     await pull({ ...n, body: 'remote', rev: 5 });
     await waitFor(() => expect(screen.getByLabelText('正文')).toHaveValue('remote'));
     expect(screen.queryByText(NOTICE)).toBeNull();

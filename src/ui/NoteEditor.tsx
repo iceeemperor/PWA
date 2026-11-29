@@ -3,6 +3,7 @@ import { PurgedRecordError, RecordNotFoundError, TrashedRecordError, type Repo }
 import { normaliseLabels, validateNoteFields } from '../data/validate-note-fields';
 import type { NewFields, NoteFields, NoteRecord } from '../domain/types';
 import { renderMarkdown, toggleTask } from '../notes/markdown';
+import { initialMode, type NoteOpenMode } from '../notes/open-mode';
 import type { SyncEngine } from '../sync/engine';
 import { NoteActions } from './NoteActions';
 import { useAutosave } from './useAutosave';
@@ -21,6 +22,8 @@ export interface NoteEditorProps {
   onClose: () => void;
   /** A new note was just created with this id (also when the opened one was deleted elsewhere and re-saved). */
   onCreated?: (id: string) => void;
+  /** How a stored note opens (the device's choice in 设置); 'auto' when absent. */
+  openMode?: () => Promise<NoteOpenMode>;
 }
 
 interface Content {
@@ -70,7 +73,9 @@ const isGoneError = (e: unknown) => e instanceof TrashedRecordError || e instanc
  * Labels that break the field rules are left out of the save (title and body still go) and flagged under the box.
  * A note deleted elsewhere while there is unsaved typing: the visible text is saved as a new note, edited from then on.
  */
-export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEditorProps) {
+const AUTO_MODE = () => Promise.resolve<NoteOpenMode>('auto');
+
+export function NoteEditor({ repo, engine, noteId, onClose, onCreated, openMode = AUTO_MODE }: NoteEditorProps) {
   const [id, setId] = useState<string | null>(noteId);
   const [loaded, setLoaded] = useState(noteId === null);
   const [missing, setMissing] = useState(false);
@@ -241,8 +246,10 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
   useEffect(() => {
     if (noteId === null) return;
     let live = true;
-    repo.get('notes', noteId).then(
-      (rec) => {
+    // The open mode never fails (readOpenMode falls back to 'auto'); a caller's rejection counts as 'auto' too.
+    const mode = openMode().catch((): NoteOpenMode => 'auto');
+    Promise.all([repo.get('notes', noteId), mode]).then(
+      ([rec, m]) => {
         if (!live) return;
         if (!rec || rec.deleted_at !== null) {
           setMissing(true);
@@ -252,7 +259,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
         rev.current = rec.rev;
         show(rec);
         setRecord(rec);
-        setMode(rec.body.trim() === '' ? 'edit' : 'preview');
+        setMode(initialMode(m, rec.body));
         loadedRef.current = true;
         setLoaded(true);
       },
