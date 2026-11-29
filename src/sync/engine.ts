@@ -164,7 +164,8 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
   }
 
   /**
-   * Removes the pushed op, moves later ops of the same record onto the returned rev, and updates the local copy:
+   * Removes the pushed op, moves later ops of the same record onto the returned rev (not after a note conflict that
+   * made no copy), and updates the local copy:
    * the whole server record when nothing else is queued for it, otherwise only the server-owned columns
    * (deleted_at stays local while a queued delete or restore for the record is still to come),
    * so newer local edits stay visible until they are pushed too.
@@ -176,6 +177,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       let othersPending = false;
       // A queued delete or restore still to come decides the trash state locally, not the server.
       let trashStatePending = false;
+      const keepBase = op.table === 'notes' && res.conflict && !((res.copies ?? 0) > 0);
       let cursor = await queue.openCursor(IDBKeyRange.lowerBound(op.seq, true));
       while (cursor) {
         const later = cursor.value as QueuedOp;
@@ -185,7 +187,10 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
             if (later.kind === 'delete' || later.kind === 'restore') trashStatePending = true;
           }
           // Never lower: a replayed (stale) result can carry an older rev than the op already saw.
-          if (later.kind !== 'insert' && res.rev !== null && (later.base_rev === null || later.base_rev < res.rev)) {
+          // A note conflict that made no copy (the op carried no title/body/checklist, say only labels) leaves later ops
+          // on their old base: rebased, a later body edit would look current and overwrite the other device's body
+          // without a copy (spec 8.2: rather one harmless copy too many than lost content).
+          if (later.kind !== 'insert' && res.rev !== null && !keepBase && (later.base_rev === null || later.base_rev < res.rev)) {
             await cursor.update({ ...later, base_rev: res.rev });
           }
         }

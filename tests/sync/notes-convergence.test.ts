@@ -38,9 +38,15 @@ describe('notes converge with conflict copies', () => {
   it('a stale-base note edit from one device leaves a copy that reaches both devices', async () => {
     const n = await a.repo.create('notes', { kind: 'note', title: 'plan', body: 'v1' });
     await a.engine.sync(); await b.engine.sync();
+    // The rev B's editor saw before A's change came in.
     const r = (await b.repo.get('notes', n.id)) as NoteRecord;
     await a.repo.update('notes', n.id, { body: 'from A' });
     await a.engine.sync();
+    // B pulls A's change: its stored rev moves past r.rev, so only baseRev can make the push a conflict.
+    await b.engine.sync();
+    const pulled = (await b.repo.get('notes', n.id)) as NoteRecord;
+    expect(pulled.rev).toBeGreaterThan(r.rev);
+    expect(pulled.body).toBe('from A');
     await b.repo.update('notes', n.id, { body: 'from B' }, { baseRev: r.rev });
     expect(await b.engine.sync()).toMatchObject({ conflicts: 1, copies: 1 });
     await a.engine.sync(); await b.engine.sync();
@@ -53,6 +59,45 @@ describe('notes converge with conflict copies', () => {
     }
     expect(b.engine.status().notices).toEqual({ copies: 1, lost: 0 });
     expect(a.engine.status().notices).toEqual({ copies: 0, lost: 0 });
+  });
+
+  it('an offline labels edit then a body edit still leave a copy of the other device body', async () => {
+    const n = await a.repo.create('notes', { kind: 'note', title: 'plan', body: 'v1' });
+    await a.engine.sync(); await b.engine.sync();
+    // B, offline: labels first, then (a separate save) the body.
+    await b.repo.update('notes', n.id, { labels: ['work'] });
+    await b.repo.update('notes', n.id, { body: 'from B' });
+    expect((await b.db.raw.getAll('queue')).length).toBe(2);
+    await a.repo.update('notes', n.id, { body: 'from A' });
+    await a.engine.sync();
+    const res = await b.engine.sync();
+    expect(res).toMatchObject({ copies: 1 });
+    await a.engine.sync(); await b.engine.sync();
+    for (const d of [a, b]) {
+      const all = (await d.repo.list('notes')) as NoteRecord[];
+      expect(all.find((x) => x.id === n.id)).toMatchObject({ body: 'from B', labels: ['work'] });
+      const copies = all.filter((x) => x.id !== n.id);
+      expect(copies).toHaveLength(1);
+      expect(copies[0]).toMatchObject({ body: 'from A' });
+    }
+    expect(b.engine.status().notices).toEqual({ copies: 1, lost: 0 });
+  });
+
+  it('a labels-only conflict with nothing queued after it takes the server record and rev as before', async () => {
+    const n = await a.repo.create('notes', { kind: 'note', title: 'plan', body: 'v1' });
+    await a.engine.sync(); await b.engine.sync();
+    await b.repo.update('notes', n.id, { labels: ['work'] });
+    await a.repo.update('notes', n.id, { body: 'from A' });
+    await a.engine.sync();
+    expect(await b.engine.sync()).toMatchObject({ conflicts: 1, copies: 0 });
+    const cloudRev = (await t.pg.query<{ rev: string }>(`select rev from notes where id = $1`, [n.id])).rows[0].rev;
+    const local = (await b.repo.get('notes', n.id)) as NoteRecord;
+    expect(local).toMatchObject({ body: 'from A', labels: ['work'], rev: Number(cloudRev) });
+    // The next edit is made on the current version: no conflict, no copy.
+    await b.repo.update('notes', n.id, { body: 'from B' });
+    expect(await b.engine.sync()).toMatchObject({ conflicts: 0, copies: 0 });
+    expect((await b.repo.list('notes')).filter((x) => x.id !== n.id)).toHaveLength(0);
+    expect(b.engine.status().notices).toEqual({ copies: 0, lost: 0 });
   });
 });
 
