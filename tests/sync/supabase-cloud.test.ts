@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BackupFile, PushOp } from '../../src/domain/types';
 import { CloudError } from '../../src/sync/cloud';
+import { deviceTimeZone } from '../../src/domain/time';
 import { createSupabaseCloud, mapSupabaseError } from '../../src/sync/supabase-cloud';
 
 const op: PushOp = {
@@ -65,7 +66,7 @@ describe('createSupabaseCloud', () => {
     const r = await createSupabaseCloud({ rpc } as any).push({ ...op, seq: 9, failed: null } as PushOp);
     expect(rpc).toHaveBeenCalledWith('push_change', {
       p_table: 'todos',
-      p_op: { op_id: op.op_id, id: op.id, kind: op.kind, base_rev: op.base_rev, fields: op.fields },
+      p_op: { op_id: op.op_id, id: op.id, kind: op.kind, base_rev: op.base_rev, fields: op.fields, tz: deviceTimeZone() },
     });
     expect(r.rev).toBe(3);
   });

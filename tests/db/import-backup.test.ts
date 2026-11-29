@@ -257,6 +257,62 @@ describe('import_backup: event_overrides (stage 3)', () => {
   });
 });
 
+describe('import_backup: a taken occurrence (stage 4, plan decision 15)', () => {
+  const ev = (id: string): Row => ({
+    id, title: 'r', all_day: true, starts_at: '2026-11-30', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', deleted_at: null });
+  const ov = (id: string, eventId: string, over: Row = {}): Row => ({
+    id, event_id: eventId, occurrence_date: '2026-11-30', done: true, deleted_at: null, ...over });
+  const asPostgres = async (sql: string, args: unknown[] = []) => { await t.asRole('postgres'); await t.pg.query(sql, args); };
+
+  /** Cloud: event e live, override o0 a tombstone, override o1 live for the same date. */
+  async function seed(): Promise<{ e: string; o0: string; o1: string }> {
+    const e = randomUUID(); const o0 = randomUUID(); const o1 = randomUUID();
+    await impRaw(A, { tables: { events: [ev(e)], event_overrides: [ov(o0, e)] } });
+    await asPostgres(`update event_overrides set deleted_at = now() - interval '31 days' where id = $1`, [o0]);
+    await asPostgres('select purge_expired()');
+    expect((await rowOfRaw(t, o0, 'event_overrides')).purged_at).not.toBeNull();
+    await impRaw(A, { tables: { event_overrides: [ov(o1, e, { done: false })] } });
+    return { e, o0, o1 };
+  }
+
+  it('restore-purged: an override that would collide with a newer live one is skipped, not rolled back', async () => {
+    const { e, o0, o1 } = await seed();
+    const before = await rowOfRaw(t, o1, 'event_overrides');
+    const other = randomUUID();
+    const r = await impRaw(A, { tables: { events: [ev(e)], event_overrides: [ov(o0, e), ov(other, e, { occurrence_date: '2026-12-07' })], todos: [row({ id: id1 })] } }, true);
+    expect(r).toEqual({ added: 2, restored: 0, skipped: { exists: 1, occurrence_taken: 1 } });
+    expect(await rowOfRaw(t, o1, 'event_overrides')).toMatchObject({ done: false, rev: before.rev, purged_at: null });
+    expect((await rowOfRaw(t, o0, 'event_overrides')).purged_at).not.toBeNull();
+    expect(await rowOfRaw(t, other, 'event_overrides')).toMatchObject({ occurrence_date: expect.anything() });
+    expect(await rowOf(id1)).toMatchObject({ title: 'from file' });
+  });
+
+  it('a new override that collides is skipped too, with restore off (and a second live one in the same file)', async () => {
+    const { e, o1 } = await seed();
+    const n1 = randomUUID(); const n2 = randomUUID(); const n3 = randomUUID();
+    const r = await impRaw(A, { tables: { event_overrides: [
+      ov(n1, e), ov(n2, e, { occurrence_date: '2026-12-14' }), ov(n3, e, { occurrence_date: '2026-12-14' })] } }, false);
+    expect(r).toEqual({ added: 1, restored: 0, skipped: { occurrence_taken: 2 } });
+    expect(await rowOfRaw(t, o1, 'event_overrides')).toMatchObject({ done: false });
+    await expect(rowOfRaw(t, n1, 'event_overrides')).rejects.toThrow(/no event_overrides row/);
+    await expect(rowOfRaw(t, n3, 'event_overrides')).rejects.toThrow(/no event_overrides row/);
+  });
+
+  it('with restore off a tombstone stays purged (counted as purged), not taken', async () => {
+    const { e, o0 } = await seed();
+    expect(await impRaw(A, { tables: { event_overrides: [ov(o0, e)] } }, false)).toEqual({ added: 0, restored: 0, skipped: { purged: 1 } });
+  });
+
+  it('a trashed override in the file is restored even when the date is taken (it is not live)', async () => {
+    const { e, o0, o1 } = await seed();
+    const r = await impRaw(A, { tables: { event_overrides: [ov(o0, e, { deleted_at: '2026-11-01T00:00:00Z' })] } }, true);
+    expect(r).toEqual({ added: 0, restored: 1 , skipped: {} });
+    expect(await rowOfRaw(t, o0, 'event_overrides')).toMatchObject({ purged_at: null });
+    expect((await rowOfRaw(t, o0, 'event_overrides')).deleted_at).not.toBeNull();
+    expect(await rowOfRaw(t, o1, 'event_overrides')).toMatchObject({ done: false, deleted_at: null });
+  });
+});
+
 describe('import_backup: server-managed keys and the setting (F7)', () => {
   it('garbage in user_id, rev and purged_at is ignored, not an abort (add and restore)', async () => {
     const garbage = { user_id: 'not-a-uuid', rev: 'abc', purged_at: 'whenever' };

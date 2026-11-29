@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BackupFile, ImportSummary, PullPage, PushOp, PushResult } from '../domain/types';
+import { deviceTimeZone } from '../domain/time';
 import { isNetworkLikeMessage } from '../domain/network-errors';
 import { CloudError, type CloudClient } from './cloud';
 
@@ -74,7 +75,7 @@ export function createSupabaseCloud(client: Rpc): CloudClient {
     push: (op: PushOp) =>
       call<PushResult>('push_change', {
         p_table: op.table,
-        p_op: { op_id: op.op_id, id: op.id, kind: op.kind, base_rev: op.base_rev, fields: op.fields },
+        p_op: { op_id: op.op_id, id: op.id, kind: op.kind, base_rev: op.base_rev, fields: op.fields, tz: deviceTimeZone() },
       }),
     pull: (sinceRev, limit) => call<PullPage>('pull_changes', { p_since: sinceRev, p_limit: limit }),
     purgeExpired: async () => {

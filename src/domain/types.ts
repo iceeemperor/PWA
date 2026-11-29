@@ -145,6 +145,8 @@ export interface PushResult {
   rev: number | null;
   record: Record<string, unknown> | null;
   message: string | null;
+  /** How many conflict copies the server made for this push (0 or 1; absent from older servers). */
+  copies?: number;
 }
 
 export interface PullPage {
