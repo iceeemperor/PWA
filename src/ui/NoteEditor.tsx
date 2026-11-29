@@ -247,8 +247,8 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated, openMode 
     if (noteId === null) return;
     let live = true;
     // The open mode never fails (readOpenMode falls back to 'auto'); a caller's rejection counts as 'auto' too.
-    const mode = openMode().catch((): NoteOpenMode => 'auto');
-    Promise.all([repo.get('notes', noteId), mode]).then(
+    const openModeRead = openMode().catch((): NoteOpenMode => 'auto');
+    Promise.all([repo.get('notes', noteId), openModeRead]).then(
       ([rec, m]) => {
         if (!live) return;
         if (!rec || rec.deleted_at !== null) {

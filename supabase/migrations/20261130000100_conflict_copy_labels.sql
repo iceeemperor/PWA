@@ -11,8 +11,8 @@ set search_path = public, pg_temp
 as $$
 declare
   -- The characters JavaScript's String.prototype.trim removes, as in todos_title_not_blank.
-  v_ws     constant text := E' \t\n\f\r\u000B                 　﻿';
-  v_ws_re  constant text := '[ \t\n\f\r\u000B   -     　﻿]';
+  v_ws     constant text := E' \t\n\f\r\u000B\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
+  v_ws_re  constant text := '[ \t\n\f\r\u000B\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
   v_title  text := coalesce(p_old ->> 'title', '');
   v_body   text := coalesce(p_old ->> 'body', '');
   v_label  text;
