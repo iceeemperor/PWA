@@ -60,4 +60,45 @@ describe('markdown', () => {
     }
     expect(Math.min(...times)).toBeLessThan(300);
   });
+
+  it('toggleTask handles nested containers and blockquotes', () => {
+    expect(toggleTask('- - [ ] a', 0)).toBe('- - [x] a');
+    expect(toggleTask('- > - [ ] a', 0)).toBe('- > - [x] a');
+    expect(toggleTask('> - [x] q\n> - [ ] r', 1)).toBe('> - [x] q\n> - [x] r');
+  });
+  it('a reference definition keeps render and toggle numbering aligned', () => {
+    const src = '[x]: http://example.com\n\n- [x] foo\n- [ ] bar';
+    const html = renderMarkdown(src);
+    expect(html).toContain('data-task="0"');
+    expect(html).not.toContain('data-task="1"');
+    expect(toggleTask(src, 0)).toBe('[x]: http://example.com\n\n- [x] foo\n- [x] bar');
+    expect(toggleTask(src, 1)).toBe(src);
+  });
+  it('toggleTask preserves CRLF and lone CR line endings', () => {
+    expect(toggleTask('a\r\n- [ ] x\r\n- [ ] y\r\n', 1)).toBe('a\r\n- [ ] x\r\n- [x] y\r\n');
+    expect(toggleTask('a\r- [ ] x\r- [ ] y', 1)).toBe('a\r- [ ] x\r- [x] y');
+    expect(toggleTask('a\n\r- [ ] x', 0)).toBe('a\n\r- [x] x');
+  });
+  it('autolinks and data: images stay inert', () => {
+    const a = renderMarkdown('<javascript:alert(1)>');
+    expect(new DOMParser().parseFromString(a, 'text/html').querySelector('a')).toBeNull();
+    const img = renderMarkdown('![x](data:image/png;base64,AAAA)');
+    expect(img).not.toMatch(/href="data:/i);
+    expect(img).not.toMatch(/<img/);
+  });
+  it('rendered checkboxes match the indices toggleTask accepts, line for line', () => {
+    const src = ['- [ ] a', '- - [x] b', '- > - [ ] c', '', '```', '- [ ] code', '```', '', '1. [ ] d', '- foo', '  [ ] not a task'].join('\r\n');
+    const html = renderMarkdown(src);
+    const boxes = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('input[data-task]')];
+    expect(boxes.length).toBe(4);
+    const texts = ['a', 'b', 'c', 'd'];
+    boxes.forEach((box, n) => {
+      expect(box.getAttribute('data-task')).toBe(String(n));
+      const out = toggleTask(src, n);
+      const changed = out.split('\r\n').filter((l, i) => l !== src.split('\r\n')[i]);
+      expect(changed).toHaveLength(1);
+      expect(changed[0].endsWith(' ' + texts[n])).toBe(true);
+    });
+    expect(toggleTask(src, 4)).toBe(src);
+  });
 });
