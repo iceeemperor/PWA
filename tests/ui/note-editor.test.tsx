@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import { LocalWriteError } from '../../src/data/repo';
 import type { NoteRecord } from '../../src/domain/types';
@@ -15,6 +15,7 @@ vi.mock('../../src/notes/markdown', async (importOriginal) => {
 });
 
 const NOTICE = '这篇笔记在另一台设备上改过，保存后那边的版本会存成冲突副本';
+const LABELS_MSG = '标签最多 20 个，每个最多 50 个字';
 
 let s: Services;
 let onClose: ReturnType<typeof vi.fn<() => void>>;
@@ -283,4 +284,187 @@ it('undoing the typing kept over a remote change takes the remote version and wr
   await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
   expect(update.mock.calls[0][2]).toEqual({ body: 'theirs+' });
   expect(update.mock.calls[0][3]).toEqual({ baseRev: 5 });
+});
+
+const hide = () => {
+  const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  document.dispatchEvent(new Event('visibilitychange'));
+  vis.mockRestore();
+};
+
+function gate() {
+  let open!: () => void;
+  const p = new Promise<void>((r) => (open = r));
+  return { wait: () => p, open };
+}
+
+it('pagehide alone saves the typed text', async () => {
+  const n = await seed({ title: 't' });
+  open(n.id);
+  fireEvent.change(await screen.findByLabelText('正文'), { target: { value: 'ph' } });
+  window.dispatchEvent(new Event('pagehide'));
+  await waitFor(async () => expect((await s.repo.get('notes', n.id))?.body).toBe('ph'));
+});
+
+it('a second flush while the create is in flight gives one note and the second change as an update', async () => {
+  fake();
+  const g = gate();
+  const realCreate = s.repo.create.bind(s.repo);
+  const create = vi.spyOn(s.repo, 'create').mockImplementation(async (...a) => {
+    await g.wait();
+    return realCreate(...a);
+  });
+  const update = vi.spyOn(s.repo, 'update');
+  open(null);
+  fireEvent.change(screen.getByLabelText('标题'), { target: { value: '标题' } });
+  await tick(800);
+  expect(create).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText('正文'), { target: { value: '正文' } });
+  hide();
+  g.open();
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(update.mock.calls[0][2]).toEqual({ body: '正文' });
+  expect(await notes()).toMatchObject([{ title: '标题', body: '正文' }]);
+});
+
+it('labels that break the rules are left out: the body still saves, a message shows, fixing them saves them', async () => {
+  const n = await seed({ title: 't', labels: ['旧'] });
+  open(n.id);
+  const many = Array.from({ length: 21 }, (_, i) => 'l' + i).join(' ');
+  fireEvent.change(await screen.findByLabelText('标签'), { target: { value: many } });
+  fireEvent.change(screen.getByLabelText('正文'), { target: { value: '正文还在' } });
+  expect(screen.getByText(LABELS_MSG)).toBeInTheDocument();
+  hide();
+  await waitFor(async () => expect((await s.repo.get('notes', n.id))?.body).toBe('正文还在'));
+  expect((await s.repo.get('notes', n.id))?.labels).toEqual(['旧']);
+  await waitFor(() => expect(screen.getByText('已保存')).toBeInTheDocument());
+  expect(screen.queryByText('保存失败')).toBeNull();
+  // One label over 50 characters is refused the same way.
+  fireEvent.change(screen.getByLabelText('标签'), { target: { value: 'x'.repeat(51) } });
+  expect(screen.getByText(LABELS_MSG)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('标签'), { target: { value: '工作 生活' } });
+  expect(screen.queryByText(LABELS_MSG)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect((await s.repo.get('notes', n.id))?.labels).toEqual(['工作', '生活']);
+});
+
+it('a new note with bad labels is still created, without the labels', async () => {
+  open(null);
+  fireEvent.change(screen.getByLabelText('标签'), { target: { value: 'y'.repeat(51) } });
+  fireEvent.change(screen.getByLabelText('标题'), { target: { value: '有标题' } });
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(await notes()).toMatchObject([{ title: '有标题', labels: [] }]);
+});
+
+describe('the note is deleted elsewhere while there is unsaved typing', () => {
+  const RESAVED = '原笔记已在别处删除，已另存为一篇新笔记';
+
+  async function expectResaved(originalId: string, onCreated: ReturnType<typeof vi.fn>) {
+    expect(await screen.findByText(RESAVED)).toBeInTheDocument();
+    const copies = (await notes()).filter((x) => x.id !== originalId);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ kind: 'note', title: 't', body: '还没存的字', origin: null });
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledWith(copies[0].id);
+    // Later saves edit the copy; no second copy.
+    fireEvent.change(screen.getByLabelText('正文'), { target: { value: '还没存的字+' } });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const after = (await notes()).filter((x) => x.id !== originalId);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: copies[0].id, body: '还没存的字+' });
+  }
+
+  const openWithCreated = (id: string, onCreated: (id: string) => void) =>
+    render(<NoteEditor repo={s.repo} engine={s.engine} noteId={id} onClose={onClose} onCreated={onCreated} />);
+
+  it('trashed (pulled): the text is saved as a new note at once', async () => {
+    const n = await seed({ title: 't' });
+    const onCreated = vi.fn();
+    openWithCreated(n.id, onCreated);
+    fireEvent.change(await screen.findByLabelText('正文'), { target: { value: '还没存的字' } });
+    await pull({ ...n, deleted_at: new Date().toISOString(), rev: 4 });
+    await expectResaved(n.id, onCreated);
+    expect((await s.repo.get('notes', n.id))?.deleted_at).not.toBeNull();
+  });
+
+  it('trashed without the editor hearing of it: the next save makes a new note', async () => {
+    const n = await seed({ title: 't' });
+    const onCreated = vi.fn();
+    openWithCreated(n.id, onCreated);
+    fireEvent.change(await screen.findByLabelText('正文'), { target: { value: '还没存的字' } });
+    await s.db.raw.put('notes', { ...n, deleted_at: new Date().toISOString() });
+    hide();
+    await expectResaved(n.id, onCreated);
+  });
+
+  it('purged: the text is saved as a new note', async () => {
+    const n = await seed({ title: 't' });
+    const onCreated = vi.fn();
+    openWithCreated(n.id, onCreated);
+    fireEvent.change(await screen.findByLabelText('正文'), { target: { value: '还没存的字' } });
+    const ts = new Date().toISOString();
+    await pull({ ...n, title: '', body: '', deleted_at: ts, purged_at: ts, rev: 6 });
+    await expectResaved(n.id, onCreated);
+  });
+});
+
+it('a save that writes nothing does not say 已保存', async () => {
+  const n = await seed({ title: 't', body: '' });
+  open(n.id);
+  await userEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  expect(document.querySelector('.note-save-state')?.textContent).toBe('');
+  hide();
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(document.querySelector('.note-save-state')?.textContent).toBe('');
+});
+
+it('a pull that lands right after the first read is not missed', async () => {
+  const n = await seed({ title: 't', body: '' });
+  const realGet = s.repo.get.bind(s.repo);
+  vi.spyOn(s.repo, 'get').mockImplementationOnce(async (t, id) => {
+    const rec = await realGet(t, id);
+    // Written without telling anyone, before the editor has subscribed.
+    await s.db.raw.put('notes', { ...n, body: 'remote', rev: 5 });
+    return rec;
+  });
+  open(n.id);
+  await waitFor(() => expect(screen.getByLabelText('正文')).toHaveValue('remote'));
+});
+
+it('a re-read while an own save is in flight neither reverts the text nor raises the notice', async () => {
+  const n = await seed({ title: 't', body: 'old' }, 3);
+  const g = gate();
+  const realUpdate = s.repo.update.bind(s.repo);
+  const update = vi.spyOn(s.repo, 'update').mockImplementation(async (...a) => {
+    await g.wait();
+    return realUpdate(...a);
+  });
+  open(n.id);
+  await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+  fireEvent.change(screen.getByLabelText('正文'), { target: { value: 'new' } });
+  hide();
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  // The stored record still says 'old' (the write has not happened yet) when the engine event arrives.
+  await act(async () => {
+    await s.engine.sync();
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(screen.getByLabelText('正文')).toHaveValue('new');
+  expect(screen.queryByText(NOTICE)).toBeNull();
+  g.open();
+  await waitFor(async () => expect((await s.repo.get('notes', n.id))?.body).toBe('new'));
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(screen.getByLabelText('正文')).toHaveValue('new');
+  expect(screen.queryByText(NOTICE)).toBeNull();
 });

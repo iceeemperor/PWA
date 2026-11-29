@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import type { Repo } from '../data/repo';
-import { normaliseLabels } from '../data/validate-note-fields';
+import { PurgedRecordError, RecordNotFoundError, TrashedRecordError, type Repo } from '../data/repo';
+import { normaliseLabels, validateNoteFields } from '../data/validate-note-fields';
 import type { NewFields, NoteFields, NoteRecord } from '../domain/types';
 import { renderMarkdown, toggleTask } from '../notes/markdown';
 import type { SyncEngine } from '../sync/engine';
@@ -9,6 +9,8 @@ import { useAutosave } from './useAutosave';
 import { WriteError, writeErrorMessage } from './write-error';
 
 export const REMOTE_CHANGE_NOTICE = '这篇笔记在另一台设备上改过，保存后那边的版本会存成冲突副本';
+export const RESAVED_NOTICE = '原笔记已在别处删除，已另存为一篇新笔记';
+export const LABELS_INVALID = '标签最多 20 个，每个最多 50 个字';
 
 export interface NoteEditorProps {
   repo: Pick<Repo, 'create' | 'update' | 'remove' | 'get' | 'onChange'>;
@@ -17,7 +19,7 @@ export interface NoteEditorProps {
   /** `null`: a new note, created on the first save that has a title or body (plan decision 5). */
   noteId: string | null;
   onClose: () => void;
-  /** A new note was just created with this id. */
+  /** A new note was just created with this id (also when the opened one was deleted elsewhere and re-saved). */
   onCreated?: (id: string) => void;
 }
 
@@ -29,7 +31,32 @@ interface Content {
 
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((l, i) => l === b[i]);
 const labelsText = (labels: string[]) => labels.join(' ');
+
+/** Whether the labels pass the note field rules (the same check the Repo makes). */
+function labelsValid(labels: string[]): boolean {
+  try {
+    validateNoteFields({
+      kind: 'note',
+      title: '',
+      body: '',
+      checklist: [],
+      color: null,
+      pinned: false,
+      labels,
+      archived: false,
+      origin: null,
+      encrypted: false,
+      crypto: null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const STATE_TEXT = { idle: '', saving: '保存中…', saved: '已保存', failed: '保存失败' } as const;
+
+const isGoneError = (e: unknown) => e instanceof TrashedRecordError || e instanceof PurgedRecordError || e instanceof RecordNotFoundError;
 
 /**
  * The note editor (plan decisions 8 and 9). Saves 0.8 s after the last keystroke, and at once on 返回, when the page
@@ -40,6 +67,8 @@ const STATE_TEXT = { idle: '', saving: '保存中…', saved: '已保存', faile
  * - otherwise, no unsaved typing: the new content replaces the text;
  * - otherwise: the typing stays, a notice says the other version will become a conflict copy, and the rev stays,
  *   so the server sees the edit as made on the old version.
+ * Labels that break the field rules are left out of the save (title and body still go) and flagged under the box.
+ * A note deleted elsewhere while there is unsaved typing: the visible text is saved as a new note, edited from then on.
  */
 export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEditorProps) {
   const [id, setId] = useState<string | null>(noteId);
@@ -51,6 +80,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const [record, setRecord] = useState<NoteRecord | null>(null);
   const [notice, setNotice] = useState(false);
+  const [resaved, setResaved] = useState(false);
   const [menu, setMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,11 +90,15 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
   const cur = useRef({ title: '', body: '', labels: '' });
   const seen = useRef<Content>({ title: '', body: '', labels: [] });
   const rev = useRef(0);
-  // The other device's title and body, while our unsaved typing is kept over them.
+  // The other device's version, while our unsaved typing is kept over it.
   const diverged = useRef<NoteRecord | null>(null);
   const gone = useRef(false);
   const failed = useRef(false);
   const closing = useRef(false);
+  // A write of ours is in flight: a re-read meanwhile is redone once it settles.
+  const writing = useRef(false);
+  const recheck = useRef(false);
+  const reloadRef = useRef<(() => void) | null>(null);
   const callbacks = useRef({ onClose, onCreated });
   useEffect(() => {
     callbacks.current = { onClose, onCreated };
@@ -86,62 +120,104 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
     show(rec);
   }
 
+  /** The labels a save writes: the typed ones when they pass the field rules, else the saved ones stay. */
+  const labelsToSave = (): string[] => {
+    const ls = normaliseLabels(cur.current.labels);
+    return labelsValid(ls) ? ls : seen.current.labels;
+  };
+
   const dirty = () => {
     const c = cur.current;
     const s = seen.current;
     return c.title !== s.title || c.body !== s.body || !sameLabels(normaliseLabels(c.labels), s.labels);
   };
 
-  async function save() {
-    if (gone.current || !loadedRef.current) return;
-    failed.current = false;
+  async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+    writing.current = true;
+    try {
+      return await fn();
+    } finally {
+      writing.current = false;
+      if (recheck.current) {
+        recheck.current = false;
+        reloadRef.current?.();
+      }
+    }
+  }
+
+  /** Creates a note from the visible text. False (nothing written) when title and body are blank (decision 5). */
+  async function createFromScreen(): Promise<boolean> {
     const { title: t, body: b } = cur.current;
-    const ls = normaliseLabels(cur.current.labels);
+    if (t.trim() === '' && b.trim() === '') return false;
+    const ls = labelsToSave();
+    const f: NewFields<'notes'> = { kind: 'note' };
+    if (t !== '') f.title = t;
+    if (b !== '') f.body = b;
+    if (ls.length > 0) f.labels = ls;
+    const rec = await guarded(() => repo.create('notes', f));
+    idRef.current = rec.id;
+    seen.current = { title: t, body: b, labels: ls };
+    rev.current = rec.rev;
+    diverged.current = null;
+    setNotice(false);
+    setId(rec.id);
+    setRecord(rec);
+    callbacks.current.onCreated?.(rec.id);
+    return true;
+  }
+
+  /** Writes what changed; resolves to whether anything was written. */
+  async function save(): Promise<boolean> {
+    if (gone.current || !loadedRef.current) return false;
+    failed.current = false;
     try {
       const nid = idRef.current;
       if (nid === null) {
-        if (t.trim() === '' && b.trim() === '') return;
-        const f: NewFields<'notes'> = { kind: 'note' };
-        if (t !== '') f.title = t;
-        if (b !== '') f.body = b;
-        if (ls.length > 0) f.labels = ls;
-        const rec = await repo.create('notes', f);
-        idRef.current = rec.id;
-        seen.current = { title: t, body: b, labels: ls };
-        rev.current = rec.rev;
-        setId(rec.id);
-        setRecord(rec);
-        callbacks.current.onCreated?.(rec.id);
-      } else {
-        const s = seen.current;
-        const d = diverged.current;
-        if (d !== null && !dirty()) {
-          // The typing that was kept over the other version is undone: take that version, write nothing.
-          adopt(d);
-          return;
-        }
-        const patch: Partial<NoteFields> = {};
-        // While another device's version is kept out, both texts go if they differ from it, so ours wins whole.
-        if (t !== s.title || (d !== null && t !== d.title)) patch.title = t;
-        if (b !== s.body || (d !== null && b !== d.body)) patch.body = b;
-        if (!sameLabels(ls, s.labels)) patch.labels = ls;
-        if (Object.keys(patch).length === 0) {
-          setError(null);
-          return;
-        }
-        // Recorded before the write: the re-read our own write triggers must find it already "seen".
-        seen.current = { title: t, body: b, labels: ls };
-        try {
-          const rec = await repo.update('notes', nid, patch, { baseRev: rev.current });
-          setRecord(rec);
-        } catch (e) {
-          seen.current = s;
-          throw e;
-        }
-        diverged.current = null;
-        setNotice(false);
+        const wrote = await createFromScreen();
+        setError(null);
+        return wrote;
       }
+      const { title: t, body: b } = cur.current;
+      const ls = labelsToSave();
+      const s = seen.current;
+      const d = diverged.current;
+      if (d !== null && !dirty()) {
+        // The typing that was kept over the other version is undone: take that version, write nothing.
+        adopt(d);
+        return false;
+      }
+      const patch: Partial<NoteFields> = {};
+      // While another device's version is kept out, both texts go if they differ from it, so ours wins whole.
+      if (t !== s.title || (d !== null && t !== d.title)) patch.title = t;
+      if (b !== s.body || (d !== null && b !== d.body)) patch.body = b;
+      if (!sameLabels(ls, s.labels)) patch.labels = ls;
+      if (Object.keys(patch).length === 0) {
+        setError(null);
+        return false;
+      }
+      // Recorded before the write: the re-read our own write triggers must find it already "seen".
+      seen.current = { title: t, body: b, labels: ls };
+      try {
+        const rec = await guarded(() => repo.update('notes', nid, patch, { baseRev: rev.current }));
+        setRecord(rec);
+      } catch (e) {
+        seen.current = s;
+        if (!isGoneError(e)) throw e;
+        // Deleted elsewhere: the visible text becomes a new note, and the editor edits that one from now on.
+        // Saves are serialised, so a second flush finds idRef already moved and updates the new note.
+        if (!(await createFromScreen())) {
+          gone.current = true;
+          callbacks.current.onClose();
+          return false;
+        }
+        setResaved(true);
+        setError(null);
+        return true;
+      }
+      diverged.current = null;
+      setNotice(false);
       setError(null);
+      return true;
     } catch (e) {
       failed.current = true;
       setError(writeErrorMessage(e));
@@ -195,10 +271,17 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
         console.error('Could not read the note', e);
         return;
       }
-      if (!live || mine !== seq || gone.current) return;
+      // A stale subscription: the editor moved on to a re-saved copy (idRef changes before the re-render).
+      if (!live || mine !== seq || gone.current || idRef.current !== id) return;
+      // Our own write is still settling: judge the record once it has (see `guarded`).
+      if (writing.current) {
+        recheck.current = true;
+        return;
+      }
       if (!rec || rec.deleted_at !== null) {
-        // Deleted (here from ⋯, or elsewhere). Unsaved typing keeps the editor open: its saves fail visibly.
-        if (!dirty()) {
+        // Deleted (here from ⋯, or elsewhere). Unsaved typing is saved at once, which keeps it as a new note.
+        if (dirty()) void flush();
+        else {
           gone.current = true;
           callbacks.current.onClose();
         }
@@ -225,10 +308,14 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
       diverged.current = rec;
       setNotice(true);
     };
+    reloadRef.current = () => void reload();
     const offRepo = repo.onChange(() => void reload());
     const offEngine = engine.subscribe(() => void reload());
+    // A change that landed between the first read and these subscriptions is not missed.
+    void reload();
     return () => {
       live = false;
+      reloadRef.current = null;
       offRepo();
       offEngine();
     };
@@ -264,6 +351,8 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
     changeBody(next);
     void flush();
   }
+
+  const labelsBad = useMemo(() => !labelsValid(normaliseLabels(labels)), [labels]);
 
   // Rendered only in preview: a long body must not be parsed on every keystroke.
   const html = useMemo(() => (mode === 'preview' ? renderMarkdown(body) : ''), [mode, body]);
@@ -308,6 +397,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
         )}
       </div>
       {notice && <p className="notice">{REMOTE_CHANGE_NOTICE}</p>}
+      {resaved && <p className="notice">{RESAVED_NOTICE}</p>}
       {loaded &&
         (mode === 'edit' ? (
           <textarea className="note-body-input" aria-label="正文" placeholder="正文（支持 Markdown）" value={body} onChange={(e) => changeBody(e.target.value)} />
@@ -317,6 +407,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
       <input
         className="note-labels-input"
         aria-label="标签"
+        aria-invalid={labelsBad || undefined}
         placeholder="标签，用逗号或空格分开"
         disabled={!loaded}
         value={labels}
@@ -325,6 +416,11 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
           setLabels(e.target.value);
         }}
       />
+      {labelsBad && (
+        <p className="error" role="alert">
+          {LABELS_INVALID}
+        </p>
+      )}
       <p className="note-save-state muted" aria-live="polite">
         {STATE_TEXT[state]}
       </p>

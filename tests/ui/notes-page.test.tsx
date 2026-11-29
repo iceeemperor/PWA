@@ -114,3 +114,14 @@ it('a new note keeps its editor once created (no remount, stays in edit mode)', 
   await waitFor(async () => expect(await s.repo.list('notes')).toMatchObject([{ kind: 'note', body: '第一行!' }]));
   expect(await s.repo.list('notes')).toHaveLength(1);
 });
+
+it('a note re-saved as new (deleted elsewhere) keeps the same editor and its notice', async () => {
+  const n = await s.repo.create('notes', { kind: 'note', title: 't' });
+  render(<Host openId={n.id} />);
+  await userEvent.type(await screen.findByLabelText('正文'), 'abc');
+  await s.db.raw.put('notes', { ...n, deleted_at: new Date().toISOString() });
+  await userEvent.click(screen.getByLabelText('标题'));
+  window.dispatchEvent(new Event('pagehide'));
+  expect(await screen.findByText('原笔记已在别处删除，已另存为一篇新笔记')).toBeInTheDocument();
+  expect(screen.getByLabelText('正文')).toHaveValue('abc');
+});

@@ -6,10 +6,16 @@ export type AutosaveState = 'idle' | 'saving' | 'saved' | 'failed';
  * Calls `save` `delayMs` after the last change of `deps` (not on mount), and at once on `flush()`, when the page goes
  * hidden (visibilitychange), on pagehide and on unmount. Saves run one at a time, in order: a flush during a save runs
  * after it, so `save` always sees the state left by the one before. `save` reads the latest values itself (refs);
- * a save that throws sets `failed` and the error is logged. `flush()` never rejects.
+ * a save that throws sets `failed` and the error is logged. A save that resolves to `false` wrote nothing: the state
+ * goes back to what it was (so a no-op never says 已保存). `flush()` never rejects.
  */
-export function useAutosave(save: () => Promise<void>, deps: DependencyList, delayMs = 800): { flush(): Promise<void>; state: AutosaveState } {
-  const [state, setState] = useState<AutosaveState>('idle');
+export function useAutosave(save: () => Promise<boolean | void>, deps: DependencyList, delayMs = 800): { flush(): Promise<void>; state: AutosaveState } {
+  const [state, setStateRaw] = useState<AutosaveState>('idle');
+  const stateRef = useRef<AutosaveState>('idle');
+  const setState = (s: AutosaveState) => {
+    stateRef.current = s;
+    setStateRaw(s);
+  };
   const saveRef = useRef(save);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const chain = useRef<Promise<void>>(Promise.resolve());
@@ -24,10 +30,11 @@ export function useAutosave(save: () => Promise<void>, deps: DependencyList, del
     clearTimeout(timer.current);
     timer.current = undefined;
     const run = chain.current.then(async () => {
+      const before = stateRef.current;
       if (live.current) setState('saving');
       try {
-        await saveRef.current();
-        if (live.current) setState('saved');
+        const wrote = await saveRef.current();
+        if (live.current) setState(wrote === false ? before : 'saved');
       } catch (e) {
         console.error('Autosave failed', e);
         if (live.current) setState('failed');

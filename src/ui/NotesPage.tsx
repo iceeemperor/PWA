@@ -30,11 +30,13 @@ export function NotesPage({ services, filter, onFilterChange, openId, onOpen }: 
   const { repo, engine } = services;
   const all = useLiveRecords(repo, engine, 'notes');
 
-  // One editor per opening. A new note that has just been created gets its id (so returning to the tab opens it),
-  // but keeps the same editor: remounting would reload it into preview mid-typing.
+  // One editor per opening. A note the editor has just created (a new one, or a re-saved copy of one deleted
+  // elsewhere) becomes openId, so returning to the tab opens it, but keeps the same editor: remounting would reload it
+  // into preview mid-typing and drop its notices.
   const session = useRef({ openId, key: 0, adopted: null as string | null });
   if (openId !== session.current.openId) {
-    const adopting = session.current.openId === 'new' && openId !== null && openId === session.current.adopted;
+    // Also a note re-saved as a new one because the opened one was deleted elsewhere.
+    const adopting = openId !== null && openId === session.current.adopted;
     session.current = { openId, key: adopting ? session.current.key : session.current.key + 1, adopted: null };
   }
 
