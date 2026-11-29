@@ -34,7 +34,7 @@ export function SyncBanner({
         {parts.join(' · ')}
       </div>
       {copies > 0 && (
-        <div className="sync-notice">
+        <div className="sync-notice" role="status">
           <span>{`同步时发现 ${copies} 处冲突，已保存冲突副本`}</span>
           <button type="button" className="link" onClick={onShowConflicts}>
             查看
@@ -45,7 +45,7 @@ export function SyncBanner({
         </div>
       )}
       {lost > 0 && (
-        <div className="sync-notice">
+        <div className="sync-notice" role="status">
           <span>{`${lost} 项改动没能上传：对应的记录已被永久清除`}</span>
           <button type="button" className="link" onClick={() => onDismiss('lost')}>
             知道了

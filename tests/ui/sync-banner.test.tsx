@@ -51,6 +51,15 @@ it('shows 3 项改动没能上传：对应的记录已被永久清除 with 知�
   expect(onDismiss).toHaveBeenCalledWith('lost');
 });
 
+it('the state line and each notice are status regions, so screen readers announce them', () => {
+  renderBanner({ pending: 1, notices: { copies: 2, lost: 3 } });
+  const regions = screen.getAllByRole('status');
+  expect(regions).toHaveLength(3);
+  expect(regions[0]).toHaveTextContent('未同步 1 项');
+  expect(regions[1]).toHaveTextContent('同步时发现 2 处冲突，已保存冲突副本');
+  expect(regions[2]).toHaveTextContent('3 项改动没能上传');
+});
+
 it('shows no notice when both counts are 0', () => {
   renderBanner({});
   expect(screen.queryByRole('button', { name: '知道了' })).toBeNull();

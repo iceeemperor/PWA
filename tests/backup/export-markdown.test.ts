@@ -29,10 +29,15 @@ describe('buildMarkdownZip', () => {
   it('writes notes with front matter, journal by date and memos on one line each', () => {
     const files = unzip(buildMarkdownZip({ notes: [note({ id: 'abcdef12-0000-4000-8000-000000000000', kind: 'note', title: 'Plan', body: 'hello', labels: ['a'], pinned: true })], journal: [{ date: '2026-11-05', body: 'dear diary', deleted_at: null }] }, 'all'));
     expect(Object.keys(files).sort()).toEqual(['journal/2026-11-05.md', 'notes/abcdef12-Plan.md']);
-    expect(files['notes/abcdef12-Plan.md']).toMatch(/^---\nid: abcdef12-0000-4000-8000-000000000000\n[\s\S]*pinned: true\n[\s\S]*---\n\nhello/);
+    expect(files['notes/abcdef12-Plan.md']).toMatch(/^---\nid: abcdef12-0000-4000-8000-000000000000\ntitle: Plan\ncreated_at: [\s\S]*pinned: true\n[\s\S]*---\n\nhello/);
     expect(files['notes/abcdef12-Plan.md']).toContain('labels: [a]\n');
     expect(files['notes/abcdef12-Plan.md']).toContain('color: null\n');
     expect(files['journal/2026-11-05.md']).toBe('dear diary');
+  });
+  it('quotes a title that YAML would misread, and writes an empty one as ""', () => {
+    const files = unzip(buildMarkdownZip({ notes: [note({ id: 'abcdef12-1', title: 'a: b # c' }), note({ id: 'abcdef12-2', title: '' })], journal: [] }, 'all'));
+    expect(Object.values(files).find((f) => f.includes('abcdef12-1'))).toContain('\ntitle: "a: b # c"\n');
+    expect(Object.values(files).find((f) => f.includes('abcdef12-2'))).toContain('\ntitle: ""\n');
   });
   it('merges memos into memos.md, one line each', () => {
     const files = unzip(buildMarkdownZip({ notes: [note({ kind: 'memo', body: 'a\nb' }), note({ kind: 'memo', body: 'c\r\nd\re' })], journal: [] }, 'all'));

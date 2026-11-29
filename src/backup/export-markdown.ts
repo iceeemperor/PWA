@@ -45,6 +45,7 @@ function frontMatter(n: NoteLike): string {
   return [
     '---',
     `id: ${yamlScalar(n.id)}`,
+    `title: ${yamlScalar(n.title)}`,
     `created_at: ${yamlScalar(n.created_at)}`,
     `labels: [${n.labels.map(yamlScalar).join(', ')}]`,
     `pinned: ${n.pinned ? 'true' : 'false'}`,
