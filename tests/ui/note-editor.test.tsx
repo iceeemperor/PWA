@@ -286,6 +286,51 @@ it('undoing the typing kept over a remote change takes the remote version and wr
   expect(update.mock.calls[0][3]).toEqual({ baseRev: 5 });
 });
 
+describe('unsaved labels do not count against a remote title or body change', () => {
+  it('typed labels: the remote body replaces the text, no notice, the labels stay and save on the new rev', async () => {
+    const n = await seed({ title: 't', body: '', labels: ['旧'] }, 3);
+    const update = vi.spyOn(s.repo, 'update');
+    open(n.id);
+    fireEvent.change(await screen.findByLabelText('标签'), { target: { value: '新' } });
+    await pull({ ...n, title: 'their title', body: 'remote', rev: 5 });
+    await waitFor(() => expect(screen.getByLabelText('正文')).toHaveValue('remote'));
+    expect(screen.getByLabelText('标题')).toHaveValue('their title');
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(screen.getByLabelText('标签')).toHaveValue('新');
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][2]).toEqual({ labels: ['新'] });
+    expect(update.mock.calls[0][3]).toEqual({ baseRev: 5 });
+    expect(await s.repo.get('notes', n.id)).toMatchObject({ title: 'their title', body: 'remote', labels: ['新'] });
+  });
+
+  it('invalid labels in the box: the remote body replaces the text, no notice, the box keeps them until fixed', async () => {
+    const n = await seed({ title: 't', body: '', labels: ['旧'] }, 3);
+    const update = vi.spyOn(s.repo, 'update');
+    open(n.id);
+    const bad = 'x'.repeat(51);
+    fireEvent.change(await screen.findByLabelText('标签'), { target: { value: bad } });
+    await pull({ ...n, body: 'remote', rev: 5 });
+    await waitFor(() => expect(screen.getByLabelText('正文')).toHaveValue('remote'));
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(screen.getByLabelText('标签')).toHaveValue(bad);
+    hide();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    // Nothing valid changed: no write, so the other device's body stays.
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('标签'), { target: { value: '工作' } });
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][2]).toEqual({ labels: ['工作'] });
+    expect(update.mock.calls[0][3]).toEqual({ baseRev: 5 });
+    expect(await s.repo.get('notes', n.id)).toMatchObject({ title: 't', body: 'remote', labels: ['工作'] });
+  });
+});
+
 const hide = () => {
   const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   document.dispatchEvent(new Event('visibilitychange'));

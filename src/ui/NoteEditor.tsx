@@ -64,7 +64,7 @@ const isGoneError = (e: unknown) => e instanceof TrashedRecordError || e instanc
  * editor last saw. A change from another device is judged against the last saved content (`seen`) and that rev,
  * not the text on screen:
  * - same title and body as `seen` (our own save coming back, or another field changed): only the rev moves;
- * - otherwise, no unsaved typing: the new content replaces the text;
+ * - otherwise, no unsaved title or body typing: the new title and body replace the text (typed labels stay);
  * - otherwise: the typing stays, a notice says the other version will become a conflict copy, and the rev stays,
  *   so the server sees the edit as made on the old version.
  * Labels that break the field rules are left out of the save (title and body still go) and flagged under the box.
@@ -111,13 +111,23 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
     setLabels(labelsText(c.labels));
   }
 
-  /** Takes a stored version as the content: shown, seen, and its rev is the base of the next save. */
-  function adopt(rec: NoteRecord) {
+  /**
+   * Takes a stored version as the content: its title and body are shown, it is seen, and its rev is the base of the
+   * next save. Labels typed in the box (maybe not yet valid) stay, and the next save sends them only if they differ
+   * from the record's; a box still holding the saved labels follows the record's.
+   */
+  function adoptText(rec: NoteRecord) {
+    const untouched = sameLabels(normaliseLabels(cur.current.labels), seen.current.labels);
     seen.current = { title: rec.title, body: rec.body, labels: rec.labels };
     rev.current = rec.rev;
     diverged.current = null;
     setNotice(false);
-    show(rec);
+    if (untouched) show(rec);
+    else {
+      cur.current = { ...cur.current, title: rec.title, body: rec.body };
+      setTitle(rec.title);
+      setBody(rec.body);
+    }
   }
 
   /** The labels a save writes: the typed ones when they pass the field rules, else the saved ones stay. */
@@ -126,10 +136,11 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
     return labelsValid(ls) ? ls : seen.current.labels;
   };
 
-  const dirty = () => {
+  /** Unsaved title or body typing: what a remote change is judged on (labels never make a conflict copy). */
+  const textDirty = () => {
     const c = cur.current;
     const s = seen.current;
-    return c.title !== s.title || c.body !== s.body || !sameLabels(normaliseLabels(c.labels), s.labels);
+    return c.title !== s.title || c.body !== s.body;
   };
 
   async function guarded<T>(fn: () => Promise<T>): Promise<T> {
@@ -177,15 +188,14 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
         setError(null);
         return wrote;
       }
+      if (diverged.current !== null && !textDirty()) {
+        // The typing that was kept over the other version is undone: take that version (only labels may still go).
+        adoptText(diverged.current);
+      }
       const { title: t, body: b } = cur.current;
       const ls = labelsToSave();
       const s = seen.current;
       const d = diverged.current;
-      if (d !== null && !dirty()) {
-        // The typing that was kept over the other version is undone: take that version, write nothing.
-        adopt(d);
-        return false;
-      }
       const patch: Partial<NoteFields> = {};
       // While another device's version is kept out, both texts go if they differ from it, so ours wins whole.
       if (t !== s.title || (d !== null && t !== d.title)) patch.title = t;
@@ -280,7 +290,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
       }
       if (!rec || rec.deleted_at !== null) {
         // Deleted (here from ⋯, or elsewhere). Unsaved typing is saved at once, which keeps it as a new note.
-        if (dirty()) void flush();
+        if (textDirty()) void flush();
         else {
           gone.current = true;
           callbacks.current.onClose();
@@ -301,8 +311,9 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated }: NoteEdi
         }
         return;
       }
-      if (!dirty()) {
-        adopt(rec);
+      if (!textDirty()) {
+        // Unsaved labels alone do not hold the other version out: its title and body come in, the labels stay.
+        adoptText(rec);
         return;
       }
       diverged.current = rec;
