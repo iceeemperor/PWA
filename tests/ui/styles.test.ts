@@ -83,3 +83,19 @@ it('the 放弃 button is at least 44px tall', () => {
   const css = readFileSync('src/ui/styles.css', 'utf8');
   expect(px(ruleBody(css, '.failed-list button'), 'min-height')).toBeGreaterThanOrEqual(44);
 });
+
+it('each memo card colour class sets the background on the card, after .memo-card (same specificity)', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  for (const c of ['red', 'orange', 'yellow', 'green', 'blue', 'purple']) {
+    expect(ruleBody(css, `.memo-card.note-${c}`), c).toContain(`var(--note-${c})`);
+    expect(css.indexOf(`.memo-card.note-${c} {`)).toBeGreaterThan(css.indexOf('.memo-card {'));
+  }
+});
+
+it('the copy toast is above the editors and below the update prompt', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  const z = (sel: string) => Number(/z-index:\s*(\d+)/.exec(ruleBody(css, sel))?.[1]);
+  expect(z('.toast')).toBeGreaterThan(z('.modal-backdrop'));
+  expect(z('.toast')).toBeGreaterThan(z('.scope-backdrop'));
+  expect(z('.toast')).toBeLessThan(z('.update-prompt'));
+});

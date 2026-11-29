@@ -1284,6 +1284,26 @@ button.restore {
   opacity: 0.6;
 }
 
+/* Same specificity as .memo-card's own background, so the colour is set on the card itself. */
+.memo-card.note-red {
+  background: var(--note-red);
+}
+.memo-card.note-orange {
+  background: var(--note-orange);
+}
+.memo-card.note-yellow {
+  background: var(--note-yellow);
+}
+.memo-card.note-green {
+  background: var(--note-green);
+}
+.memo-card.note-blue {
+  background: var(--note-blue);
+}
+.memo-card.note-purple {
+  background: var(--note-purple);
+}
+
 .memo-card .memo-copy {
   flex: 1;
   min-width: 0;
@@ -1291,6 +1311,8 @@ button.restore {
   border: none;
   background: none;
   padding: 12px;
+  /* The 置顶 badge sits on the top right; keep the text clear of it. */
+  padding-right: 40px;
   border-radius: 12px;
 }
 
@@ -1330,7 +1352,8 @@ button.restore {
   color: var(--bg);
   padding: 8px 16px;
   border-radius: 20px;
-  z-index: 15;
+  /* Above the editors (20, 30), below the update prompt (40). */
+  z-index: 35;
 }
 
 .note-actions {

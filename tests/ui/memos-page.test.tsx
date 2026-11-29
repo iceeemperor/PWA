@@ -144,3 +144,31 @@ it('⋯ → 删除 moves it to the trash', async () => {
   expect(await s.repo.list('notes')).toEqual([]);
   expect(await s.repo.list('notes', { trashed: true })).toHaveLength(1);
 });
+
+it('a coloured memo carries its colour class; the editor is a modal dialog', async () => {
+  await memo('a', { color: 'green' });
+  renderPage();
+  expect((await screen.findByText('a')).closest('li')).toHaveClass('note-green');
+  await openMenu('a');
+  await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+  expect(screen.getByRole('dialog', { name: '编辑备忘' })).toHaveAttribute('aria-modal', 'true');
+});
+
+it('Escape does not close the editor while a save is in flight', async () => {
+  await memo('a');
+  let release: () => void = () => {};
+  const real = s.repo.update.bind(s.repo) as (...a: unknown[]) => Promise<unknown>;
+  vi.spyOn(s.repo, 'update').mockImplementation(((...a: unknown[]) =>
+    new Promise((res) => {
+      release = () => res(real(...a));
+    })) as unknown as typeof s.repo.update);
+  renderPage();
+  await openMenu('a');
+  await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+  await userEvent.type(screen.getByRole('textbox', { name: '备忘内容' }), 'b');
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await userEvent.keyboard('{Escape}');
+  expect(screen.getByRole('dialog', { name: '编辑备忘' })).toBeInTheDocument();
+  release();
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑备忘' })).toBeNull());
+});

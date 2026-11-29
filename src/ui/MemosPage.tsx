@@ -123,7 +123,8 @@ function MemoEditor({ note, repo, onClose }: { note: NoteRecord; repo: Services[
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // Like 取消, Escape does nothing while a save is in flight.
+      if (e.key === 'Escape' && !inFlight.current) onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -151,7 +152,7 @@ function MemoEditor({ note, repo, onClose }: { note: NoteRecord; repo: Services[
 
   return (
     <div className="modal-backdrop">
-      <form className="event-editor memo-editor" aria-label="编辑备忘" onSubmit={save}>
+      <form className="event-editor memo-editor" role="dialog" aria-modal="true" aria-label="编辑备忘" onSubmit={save}>
         <label className="field">
           备忘内容
           <textarea rows={5} autoFocus value={body} onChange={(e) => setBody(e.target.value)} />
