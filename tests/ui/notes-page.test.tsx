@@ -125,3 +125,16 @@ it('a note re-saved as new (deleted elsewhere) keeps the same editor and its not
   expect(await screen.findByText('原笔记已在别处删除，已另存为一篇新笔记')).toBeInTheDocument();
   expect(screen.getByLabelText('正文')).toHaveValue('abc');
 });
+
+it('the list does not reload notes while the editor is open and saving', async () => {
+  const n = await s.repo.create('notes', { kind: 'note', title: '开着的' });
+  const list = vi.spyOn(s.repo, 'list');
+  render(<Host openId={n.id} />);
+  await userEvent.type(await screen.findByLabelText('正文'), '字');
+  await userEvent.click(screen.getByRole('button', { name: '返回' }));
+  await waitFor(async () => expect((await s.repo.get('notes', n.id))?.body).toBe('字'));
+  // Only the list shown after 返回 reads the notes.
+  const before = list.mock.calls.length;
+  expect(await screen.findByText('开着的')).toBeInTheDocument();
+  expect(before).toBeLessThanOrEqual(1);
+});

@@ -28,7 +28,10 @@ export function noteName(n: NoteRecord): string {
 /** Long Markdown notes: label chips and toggles on top, the list below; a note opens in the editor. */
 export function NotesPage({ services, filter, onFilterChange, openId, onOpen }: NotesPageProps) {
   const { repo, engine } = services;
-  const all = useLiveRecords(repo, engine, 'notes');
+  // The openId of the latest render: a note created by an editor that has already been left (the save its unmount
+  // makes, say after 查看 in the banner) must not reopen it.
+  const latestOpen = useRef(openId);
+  latestOpen.current = openId;
 
   // One editor per opening. A note the editor has just created (a new one, or a re-saved copy of one deleted
   // elsewhere) becomes openId, so returning to the tab opens it, but keeps the same editor: remounting would reload it
@@ -40,6 +43,37 @@ export function NotesPage({ services, filter, onFilterChange, openId, onOpen }: 
     session.current = { openId, key: adopting ? session.current.key : session.current.key + 1, adopted: null };
   }
 
+  if (openId !== null) {
+    const opened = openId;
+    return (
+      <NoteEditor
+        key={session.current.key}
+        repo={repo}
+        engine={engine}
+        noteId={openId === 'new' ? null : openId}
+        onClose={() => onOpen(null)}
+        onCreated={(id) => {
+          // Left meanwhile (another note opened, or the list shown): the note is created, the editor stays closed.
+          if (latestOpen.current !== opened) return;
+          session.current.adopted = id;
+          onOpen(id);
+        }}
+      />
+    );
+  }
+
+  return <NotesList services={services} filter={filter} onFilterChange={onFilterChange} onOpen={onOpen} />;
+}
+
+/** The list, mounted only while no note is open, so the editor's saves do not reload every note. */
+function NotesList({
+  services,
+  filter,
+  onFilterChange,
+  onOpen,
+}: Pick<NotesPageProps, 'services' | 'filter' | 'onFilterChange' | 'onOpen'>) {
+  const { repo, engine } = services;
+  const all = useLiveRecords(repo, engine, 'notes');
   const notes = useMemo(() => all.filter((n) => n.kind === 'note'), [all]);
   const labels = useMemo(() => {
     const set = new Set<string>();
@@ -60,22 +94,6 @@ export function NotesPage({ services, filter, onFilterChange, openId, onOpen }: 
       ),
     [notes, filter],
   );
-
-  if (openId !== null) {
-    return (
-      <NoteEditor
-        key={session.current.key}
-        repo={repo}
-        engine={engine}
-        noteId={openId === 'new' ? null : openId}
-        onClose={() => onOpen(null)}
-        onCreated={(id) => {
-          session.current.adopted = id;
-          onOpen(id);
-        }}
-      />
-    );
-  }
 
   const set = (p: Partial<NotesFilter>) => onFilterChange({ ...filter, ...p });
   const allOn = filter.label === null && !filter.conflicts;

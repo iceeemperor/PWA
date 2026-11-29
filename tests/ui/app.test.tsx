@@ -4,9 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/ui/App';
 import { Shell } from '../../src/ui/Shell';
-import { CloudError } from '../../src/sync/cloud';
+import { CloudError, type CloudClient } from '../../src/sync/cloud';
 import { createFakeAuth, type FakeAuth } from '../helpers/fake-auth';
-import { createTestServices } from '../helpers/ui-services';
+import { createTestServices, offlineCloud } from '../helpers/ui-services';
 import type { Services } from '../../src/app/services';
 
 let services: Services & { auth: FakeAuth };
@@ -317,5 +317,28 @@ describe('Shell: memos and notes navigation (stage 4)', () => {
     // Coming back opens the note that was created, not another blank one.
     await userEvent.click(screen.getByRole('button', { name: '笔记' }));
     expect(await screen.findByLabelText('标题')).toHaveValue('路上想到的');
+  });
+
+  it('查看 in the banner while a new note was just typed saves the note and shows the conflict list, not the editor', async () => {
+    const copiesCloud = {
+      ...offlineCloud(),
+      push: async () => ({ status: 'applied', conflict: true, rev: 1, record: null, message: null, copies: 1 }),
+      pull: async () => ({ rows: [], has_more: false }),
+    } as unknown as CloudClient;
+    services = await createTestServices({ cloud: copiesCloud });
+    repo = services.repo;
+    await repo.create('notes', { kind: 'memo', body: '先有一处冲突' });
+    await services.engine.sync();
+    expect(services.engine.status().notices.copies).toBe(1);
+    renderShell();
+    await userEvent.click(screen.getByRole('button', { name: '笔记' }));
+    await userEvent.click(await screen.findByRole('button', { name: '新建笔记' }));
+    await userEvent.type(screen.getByLabelText('标题'), '刚打的字');
+    // Well inside the 0.8 s autosave delay: only the unmount flush saves it.
+    await userEvent.click(screen.getByRole('button', { name: '查看' }));
+    await waitFor(async () => expect((await repo.list('notes')).some((n) => n.title === '刚打的字')).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByLabelText('标题')).toBeNull();
+    expect(screen.getByRole('button', { name: '冲突副本' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
