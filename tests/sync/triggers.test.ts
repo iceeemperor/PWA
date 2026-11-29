@@ -3,7 +3,7 @@ import { nextRetryDelay, startSyncTriggers } from '../../src/sync/triggers';
 import type { SyncReport } from '../../src/sync/engine';
 
 function report(outcome: SyncReport['outcome']): SyncReport {
-  return { outcome, pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0 };
+  return { outcome, pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0, copies: 0, lost: 0 };
 }
 
 function fakeTarget() {

@@ -406,7 +406,7 @@ describe('push: dropped, invalid and rejected', () => {
 
 describe('push: status and subscribers', () => {
   it('starts idle with nothing synced yet', () => {
-    expect(a.engine.status()).toEqual({ state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0 });
+    expect(a.engine.status()).toEqual({ state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0, notices: { copies: 0, lost: 0 } });
   });
 
   it('an engine opened on a non-empty queue reports its counts without a sync', async () => {

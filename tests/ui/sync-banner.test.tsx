@@ -5,7 +5,7 @@ import type { SyncStatus } from '../../src/sync/engine';
 import { SyncBanner } from '../../src/ui/SyncBanner';
 
 function renderBanner(s: Partial<SyncStatus>): HTMLElement {
-  const status: SyncStatus = { state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0, ...s };
+  const status: SyncStatus = { state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0, notices: { copies: 0, lost: 0 }, ...s };
   return render(<SyncBanner status={status} />).container;
 }
 

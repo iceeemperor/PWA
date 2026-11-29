@@ -92,10 +92,18 @@ export interface CreateOptions {
   id?: string;
 }
 
+export interface UpdateOptions {
+  /**
+   * The rev the edit was made on, when that is older than the stored one (an editor opened on an older version).
+   * The queued op's base_rev is the smaller of this and the stored rev; absent, it is the stored rev.
+   */
+  baseRev?: number;
+}
+
 export interface Repo {
   create<T extends TableName>(t: T, f: NewFields<T>, o?: CreateOptions): Promise<RecordOf<T>>;
   /** Edits the given fields. A trashed record or a tombstone cannot be edited. */
-  update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>): Promise<RecordOf<T>>;
+  update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>, o?: UpdateOptions): Promise<RecordOf<T>>;
   /** Moves the record to the trash. Already trashed: nothing happens. */
   remove(t: TableName, id: string): Promise<void>;
   /** Takes the record out of the trash. Not trashed: nothing happens. A tombstone cannot be restored. */
@@ -290,7 +298,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       });
     },
 
-    async update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>): Promise<RecordOf<T>> {
+    async update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>, o?: UpdateOptions): Promise<RecordOf<T>> {
       const patch = contentOf(t, changes);
       return write(t, async (tx) => {
         const current = await load(tx, t, id);
@@ -302,7 +310,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         // `rev` stays: it is the server's, and the op's base_rev tells the server which version this edit saw.
         const next: StoredRecord = { ...current, ...patch, updated_at: now().toISOString() };
         await tx.objectStore(t).put(next);
-        await enqueue(tx, t, id, 'update', current.rev, patch);
+        await enqueue(tx, t, id, 'update', o?.baseRev === undefined ? current.rev : Math.min(o.baseRev, current.rev), patch);
         return { result: typed<T>(next), changed: true };
       });
     },

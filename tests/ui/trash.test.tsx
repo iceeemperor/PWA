@@ -18,7 +18,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime('2026-11-23T04:00:00Z');
   services = await createTestServices();
-  vi.spyOn(services.engine, 'sync').mockResolvedValue({ outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0 });
+  vi.spyOn(services.engine, 'sync').mockResolvedValue({ outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0, copies: 0, lost: 0 });
 });
 afterEach(() => {
   vi.restoreAllMocks();

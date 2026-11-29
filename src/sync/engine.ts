@@ -16,6 +16,10 @@ export interface SyncReport {
   failed: number;
   pulled: number;
   conflicts: number;
+  /** Conflict copies the server saved during this run. */
+  copies: number;
+  /** Edits lost to a permanent purge during this run (dropped_purged pushes and pending ops a pulled tombstone discarded). */
+  lost: number;
 }
 
 export interface SyncStatus {
@@ -28,6 +32,8 @@ export interface SyncStatus {
   lastSyncedAt: string | null;
   /** Conflicts the last run reported. */
   conflicts: number;
+  /** Notices that add up across runs (in memory only) until dismissed. */
+  notices: { copies: number; lost: number };
 }
 
 export interface SyncDeps {
@@ -48,6 +54,8 @@ export interface SyncEngine {
   status(): SyncStatus;
   /** `fn` is called on every status change and after every run. Returns the unsubscribe function. */
   subscribe(fn: (s: SyncStatus) => void): () => void;
+  /** Resets one kind of notice to 0 and tells the subscribers. */
+  dismissNotices(kind: 'copies' | 'lost'): void;
 }
 
 
@@ -100,7 +108,7 @@ function toPushOp(op: QueuedOp): PushOp {
 export function createSyncEngine(deps: SyncDeps): SyncEngine {
   const { db } = deps;
   const listeners = new Set<(s: SyncStatus) => void>();
-  let current: SyncStatus = { state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0 };
+  let current: SyncStatus = { state: 'idle', pending: 0, failed: 0, lastSyncedAt: null, conflicts: 0, notices: { copies: 0, lost: 0 } };
   let running: Promise<SyncReport> | null = null;
   // The run promised to the calls that arrived while `running` was going.
   let followUp: Promise<SyncReport> | null = null;
@@ -310,6 +318,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       const done = await applyPage(page, pageMaxRev);
       report.pulled += done.applied;
       report.dropped += done.dropped;
+      report.lost += done.dropped;
       // An empty page cannot move `since`; stop rather than ask for the same page forever.
       if (!page.has_more || page.rows.length === 0) return null;
       since = pageMaxRev;
@@ -317,7 +326,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
   }
 
   async function run(): Promise<SyncReport> {
-    const report: SyncReport = { outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0 };
+    const report: SyncReport = { outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0, copies: 0, lost: 0 };
     setStatus({ state: 'syncing', ...(await counts()) });
 
     let afterSeq = 0;
@@ -337,6 +346,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
         break;
       }
 
+      report.copies += res.copies ?? 0;
       switch (res.status) {
         case 'applied':
           await settleApplied(op, res);
@@ -350,6 +360,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
         case 'dropped_purged':
           await settlePurged(op, res);
           report.dropped++;
+          report.lost++;
           break;
         default:
           await settleFailed(op, res.message ?? 'invalid');
@@ -368,6 +379,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       state: report.outcome === 'ok' ? 'idle' : report.outcome,
       ...(await counts()),
       conflicts: report.conflicts,
+      notices: { copies: current.notices.copies + report.copies, lost: current.notices.lost + report.lost },
       ...(report.outcome === 'ok' ? { lastSyncedAt: new Date().toISOString() } : {}),
     });
     return report;
@@ -404,6 +416,9 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       return followUp;
     },
     status: () => current,
+    dismissNotices(kind) {
+      setStatus({ notices: { ...current.notices, [kind]: 0 } });
+    },
     subscribe(fn) {
       const listener = (s: SyncStatus) => fn(s);
       listeners.add(listener);

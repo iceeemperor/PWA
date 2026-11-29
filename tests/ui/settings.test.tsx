@@ -19,7 +19,7 @@ vi.mock('../../src/backup/export-markdown', async (importOriginal) => {
   return { ...actual, buildMarkdownZip: vi.fn(actual.buildMarkdownZip) };
 });
 
-const OK: SyncReport = { outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0 };
+const OK: SyncReport = { outcome: 'ok', pushed: 0, dropped: 0, failed: 0, pulled: 0, conflicts: 0, copies: 0, lost: 0 };
 const id1 = '11111111-1111-4111-8111-111111111111';
 const id2 = '22222222-2222-4222-8222-222222222222';
 

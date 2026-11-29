@@ -64,6 +64,15 @@ async function markFailed(seq: number, reason: string) {
 }
 
 describe('repo', () => {
+  it('update with baseRev queues that rev, never a higher one than stored', async () => {
+    const r = await repo.create('todos', { title: 'a' });
+    await setRev(r.id, 7);
+    await repo.update('todos', r.id, { title: 'b' }, { baseRev: 5 });
+    await repo.update('todos', r.id, { title: 'c' }, { baseRev: 9 });
+    await repo.update('todos', r.id, { title: 'd' });
+    expect((await ops()).filter((o) => o.kind === 'update').map((o) => o.base_rev)).toEqual([5, 7, 7]);
+  });
+
   it('create fills defaults and queues one insert op', async () => {
     const r = await repo.create('todos', { title: 'a' });
     expect(r).toMatchObject({ kind: 'todo', done: false, priority: 'normal', due_date: null, note: '', steps: [], rev: 0, user_id: U, deleted_at: null, purged_at: null });
