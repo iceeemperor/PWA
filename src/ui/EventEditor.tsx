@@ -147,10 +147,15 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
     return out;
   }
 
-  /** Whether the form changes a setting only the whole series can have (refused for 只改这一次). */
-  function changesSeriesOnly(f: EventFields): boolean {
+  /** The names of the changed settings only the whole series can have (refused for 只改这一次), in form order. */
+  function seriesOnlyChanges(f: EventFields): string[] {
     const b = before.current!;
-    return f.important !== b.important || f.all_day !== b.all_day || f.tz !== b.tz || f.rrule !== b.rrule;
+    const out: string[] = [];
+    if (f.all_day !== b.all_day) out.push('全天');
+    if (f.tz !== b.tz && f.all_day === b.all_day) out.push('时区');
+    if (f.important !== b.important) out.push('重要');
+    if (f.rrule !== b.rrule) out.push('重复');
+    return out;
   }
 
   /**
@@ -290,8 +295,9 @@ export function EventEditor({ repo, initial, occurrence, onClose }: EventEditorP
   function saveOnce() {
     setScope(null);
     const f = fields();
-    if (changesSeriesOnly(f)) {
-      setError('这些设置只能修改全部');
+    const seriesOnly = seriesOnlyChanges(f);
+    if (seriesOnly.length > 0) {
+      setError(`${seriesOnly.map((n) => `「${n}」`).join('')}只能选「修改全部」；只改这一次能改标题、日期、时间和备注`);
       return;
     }
     const patch = oncePatch(f);

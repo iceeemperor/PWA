@@ -336,10 +336,37 @@ it('仅这一次 refuses settings that belong to the whole series', async () => 
   await userEvent.click(screen.getByLabelText('重要'));
   await save();
   await choose('修改范围', '只改这一次');
-  expect(await screen.findByRole('alert')).toHaveTextContent('这些设置只能修改全部');
+  expect(await screen.findByRole('alert')).toHaveTextContent('「重要」只能选「修改全部」；只改这一次能改标题、日期、时间和备注');
   expect(close).not.toHaveBeenCalled();
   expect(await repo.list('event_overrides')).toEqual([]);
   expect(await repo.get('events', e.id)).toMatchObject({ important: false });
+});
+
+it('仅这一次 names every series-only setting that was changed', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await userEvent.click(screen.getByLabelText('全天'));
+  await userEvent.click(screen.getByRole('button', { name: '五' }));
+  await save();
+  await choose('修改范围', '只改这一次');
+  expect(await screen.findByRole('alert')).toHaveTextContent('「全天」「重复」只能选「修改全部」');
+  expect(await repo.list('event_overrides')).toEqual([]);
+});
+
+it('a tap outside the scope question cancels it and keeps the form', async () => {
+  const e = await weekly();
+  openOccurrence(e, await occurrenceOn(e, '2026-11-30'));
+  await retitle('x');
+  await save();
+  const dialog = scope('修改范围');
+  await userEvent.click(dialog.parentElement!);
+  expect(screen.queryByRole('dialog', { name: '修改范围' })).toBeNull();
+  expect(screen.getByLabelText('标题')).toHaveValue('x');
+  expect(close).not.toHaveBeenCalled();
+  // A tap on the question itself (not on a choice) leaves it open.
+  await save();
+  await userEvent.click(scope('修改范围'));
+  expect(screen.getByRole('dialog', { name: '修改范围' })).toBeInTheDocument();
 });
 
 it('全部 changes the event itself and keeps existing overrides', async () => {

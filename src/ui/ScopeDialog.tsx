@@ -16,7 +16,7 @@ export interface ScopeDialogProps {
 
 /**
  * Asks which occurrences a save or delete applies to (plan decision 4). A small modal over the editor: focus starts
- * on the first choice, Tab stays inside, Escape cancels, and focus goes back to what had it (保存 or 删除) on close.
+ * on the first choice, Tab stays inside, Escape or a tap outside the question cancels, and focus goes back to what had it (保存 or 删除) on close.
  */
 export function ScopeDialog({ label, choices, onCancel }: ScopeDialogProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -54,7 +54,8 @@ export function ScopeDialog({ label, choices, onCancel }: ScopeDialogProps) {
   }
 
   return (
-    <div className="scope-backdrop">
+    // A tap on the backdrop itself (not on the question) cancels, like Escape: phones have no Escape key.
+    <div className="scope-backdrop" onClick={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="scope-dialog" role="dialog" aria-modal="true" aria-label={label} ref={ref} onKeyDown={onKeyDown}>
         {choices.map((c) => (
           <button key={c.label} type="button" className={c.danger ? 'danger' : undefined} onClick={c.onChoose}>
