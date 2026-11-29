@@ -1,0 +1,67 @@
+import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
+
+export type AutosaveState = 'idle' | 'saving' | 'saved' | 'failed';
+
+/**
+ * Calls `save` `delayMs` after the last change of `deps` (not on mount), and at once on `flush()`, when the page goes
+ * hidden (visibilitychange), on pagehide and on unmount. Saves run one at a time, in order: a flush during a save runs
+ * after it, so `save` always sees the state left by the one before. `save` reads the latest values itself (refs);
+ * a save that throws sets `failed` and the error is logged. `flush()` never rejects.
+ */
+export function useAutosave(save: () => Promise<void>, deps: DependencyList, delayMs = 800): { flush(): Promise<void>; state: AutosaveState } {
+  const [state, setState] = useState<AutosaveState>('idle');
+  const saveRef = useRef(save);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const live = useRef(true);
+  const first = useRef(true);
+
+  useEffect(() => {
+    saveRef.current = save;
+  });
+
+  const flush = useCallback((): Promise<void> => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    const run = chain.current.then(async () => {
+      if (live.current) setState('saving');
+      try {
+        await saveRef.current();
+        if (live.current) setState('saved');
+      } catch (e) {
+        console.error('Autosave failed', e);
+        if (live.current) setState('failed');
+      }
+    });
+    chain.current = run;
+    return run;
+  }, []);
+
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => void flush(), delayMs);
+  }, deps);
+
+  useEffect(() => {
+    live.current = true;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') void flush();
+    };
+    const onPageHide = () => void flush();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      // The component is going away: nothing can show the state any more, but the write must still be issued.
+      live.current = false;
+      void flush();
+    };
+  }, [flush]);
+
+  return { flush, state };
+}

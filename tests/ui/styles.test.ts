@@ -99,3 +99,15 @@ it('the copy toast is above the editors and below the update prompt', () => {
   expect(z('.toast')).toBeGreaterThan(z('.scope-backdrop'));
   expect(z('.toast')).toBeLessThan(z('.update-prompt'));
 });
+
+it('the notes page keeps 44px touch targets, and a preview checkbox is itself a 44px tap target', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  for (const sel of ['.notes-page button', '.note-editor button', '.label-chips .chip', '.note-labels-input', '.note-editor-bar .note-title-input']) {
+    expect(px(ruleBody(css, sel), 'min-height'), sel).toBeGreaterThanOrEqual(44);
+  }
+  const box = ruleBody(css, '.note-preview input[data-task]');
+  expect(px(box, 'width')).toBeGreaterThanOrEqual(44);
+  expect(px(box, 'height')).toBeGreaterThanOrEqual(44);
+  const page = css.slice(css.indexOf('/* Notes page'));
+  for (const m of page.matchAll(/min-height:\s*(\d+)px/g)) expect(Number(m[1])).toBeGreaterThanOrEqual(44);
+});

@@ -1391,3 +1391,277 @@ button.restore {
   width: 100%;
   font-size: 16px;
 }
+
+/* Notes page: list and editor. */
+.notes-page button {
+  min-height: 44px;
+}
+
+.note-editor button {
+  min-height: 44px;
+}
+
+.notes-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.label-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.label-chips .chip {
+  min-height: 44px;
+  border-radius: 22px;
+  padding: 0 14px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.label-chips .chip[aria-pressed='true'] {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.note-row {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.note-row.archived {
+  opacity: 0.6;
+}
+
+.note-row.note-red {
+  background: var(--note-red);
+}
+.note-row.note-orange {
+  background: var(--note-orange);
+}
+.note-row.note-yellow {
+  background: var(--note-yellow);
+}
+.note-row.note-green {
+  background: var(--note-green);
+}
+.note-row.note-blue {
+  background: var(--note-blue);
+}
+.note-row.note-purple {
+  background: var(--note-purple);
+}
+
+.note-row .note-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 56px;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 12px;
+  border-radius: 12px;
+}
+
+.note-title {
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.note-badge,
+.note-label {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.note-badge.conflict {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-color: transparent;
+}
+
+.note-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-editor-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-editor-bar .note-title-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 18px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--card);
+}
+
+.note-editor-bar .note-more {
+  min-width: 44px;
+  padding: 0 8px;
+  font-size: 20px;
+}
+
+.note-body-input {
+  width: 100%;
+  min-height: 50vh;
+  font-size: 16px;
+  line-height: 1.6;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--card);
+  resize: vertical;
+}
+
+.note-labels-input {
+  min-height: 44px;
+  font-size: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--card);
+}
+
+.note-save-state {
+  margin: 0;
+  min-height: 1.5em;
+  font-size: 14px;
+}
+
+/* Markdown preview: sanitised HTML from renderMarkdown. */
+.note-preview {
+  min-height: 30vh;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.note-preview h1,
+.note-preview h2,
+.note-preview h3 {
+  line-height: 1.3;
+  margin: 12px 0 8px;
+}
+
+.note-preview blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.note-preview pre,
+.note-preview code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  background: var(--bg);
+  border-radius: 4px;
+}
+
+.note-preview pre {
+  padding: 8px;
+  overflow-x: auto;
+}
+
+.note-preview a {
+  color: var(--brand);
+}
+
+.note-preview table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.note-preview th,
+.note-preview td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+
+/*
+ * A task line's checkbox. The input itself is the 44 × 44 tap target (margins would not be tappable); the visible
+ * box is its 20px content area, inside a 12px transparent border.
+ */
+.note-preview li:has(> p > input[data-task]),
+.note-preview li:has(> input[data-task]) {
+  list-style: none;
+}
+
+.note-preview input[data-task] {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  margin: 0 0 0 -44px;
+  border: 12px solid transparent;
+  background-color: var(--card);
+  background-clip: content-box;
+  outline: 2px solid var(--muted);
+  outline-offset: -13px;
+  border-radius: 4px;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.note-preview input[data-task]:checked {
+  background-color: var(--brand);
+  outline-color: var(--brand);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3L15 6.5' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-origin: content-box;
+  background-size: 20px 20px;
+  background-repeat: no-repeat;
+}
+
+.note-preview input[data-task]:focus-visible {
+  outline: 3px solid var(--brand);
+}

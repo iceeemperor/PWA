@@ -7,6 +7,7 @@ import { CalendarPage } from './CalendarPage';
 import { EventEditor } from './EventEditor';
 import { ExportReminder } from './ExportReminder';
 import { MemosPage } from './MemosPage';
+import { NotesPage } from './NotesPage';
 import { Settings } from './Settings';
 import { SyncBanner } from './SyncBanner';
 import { TodosPage } from './TodosPage';
@@ -137,11 +138,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               }}
             />
           )}
-          {/* Task 6 replaces this placeholder with the notes page, wired to openNoteId and notesFilter. */}
           {tab === 'notes' && (
-            <section className="page" data-testid="notes-placeholder" data-open-note={openNoteId ?? ''} data-filter={JSON.stringify(notesFilter)}>
-              <p className="muted empty">笔记</p>
-            </section>
+            <NotesPage services={services} filter={notesFilter} onFilterChange={setNotesFilter} openId={openNoteId} onOpen={setOpenNoteId} />
           )}
           {tab === 'settings' && <Settings services={services} />}
           {editing && (

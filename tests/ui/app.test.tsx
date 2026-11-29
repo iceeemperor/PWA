@@ -301,6 +301,21 @@ describe('Shell: memos and notes navigation (stage 4)', () => {
     await userEvent.click(within(card).getByRole('button', { name: '更多操作' }));
     await userEvent.click(screen.getByRole('button', { name: '升级成笔记' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '笔记' })).toHaveAttribute('aria-current', 'page'));
-    expect(screen.getByTestId('notes-placeholder')).toHaveAttribute('data-open-note', m.id);
+    // The editor opens on the upgraded note, in preview (its body is not empty).
+    expect(await screen.findByText('买牛奶', { selector: '.note-preview p' })).toBeInTheDocument();
+    expect(screen.getByLabelText('标题')).toHaveValue('');
+    expect((await repo.get('notes', m.id))?.kind).toBe('note');
+  });
+
+  it('switching the tab while a new note is being typed still saves it', async () => {
+    renderShell();
+    await userEvent.click(screen.getByRole('button', { name: '笔记' }));
+    await userEvent.click(await screen.findByRole('button', { name: '新建笔记' }));
+    await userEvent.type(screen.getByLabelText('标题'), '路上想到的');
+    await userEvent.click(screen.getByRole('button', { name: '待办' }));
+    await waitFor(async () => expect((await repo.list('notes')).map((n) => n.title)).toEqual(['路上想到的']));
+    // Coming back opens the note that was created, not another blank one.
+    await userEvent.click(screen.getByRole('button', { name: '笔记' }));
+    expect(await screen.findByLabelText('标题')).toHaveValue('路上想到的');
   });
 });
