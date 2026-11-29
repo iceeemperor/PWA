@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/ui/App';
@@ -252,11 +252,11 @@ describe('Shell: calendar navigation (Task 8)', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('the navigation has 待办, 日历 and 设置; the calendar mark on an upcoming item opens that day', async () => {
+  it('the navigation has 待办, 日历, 备忘, 笔记 and 设置; the calendar mark on an upcoming item opens that day', async () => {
     await repo.create('events', { title: '体检', starts_at: '2026-11-24', important: true });
     renderShell();
     const nav = screen.getByRole('navigation', { name: '主导航' });
-    expect(Array.from(nav.querySelectorAll('.nav-item')).map((b) => b.textContent)).toEqual(['待办', '日历', '设置']);
+    expect(Array.from(nav.querySelectorAll('.nav-item')).map((b) => b.textContent)).toEqual(['待办', '日历', '备忘', '笔记', '设置']);
     await userEvent.click(await screen.findByRole('button', { name: /日历：打开/ }));
     expect(await screen.findByRole('heading', { name: '11月24日' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新建事项' })).toBeInTheDocument();
@@ -288,5 +288,19 @@ describe('Shell: calendar navigation (Task 8)', () => {
     await userEvent.type(screen.getByLabelText('标题'), '！');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(screen.getByRole('dialog', { name: '修改范围' })).toBeInTheDocument();
+  });
+});
+
+describe('Shell: memos and notes navigation (stage 4)', () => {
+  it('opens the memos page, and upgrading a memo jumps to the 笔记 tab', async () => {
+    const m = await repo.create('notes', { kind: 'memo', body: '买牛奶' });
+    renderShell();
+    await userEvent.click(screen.getByRole('button', { name: '备忘' }));
+    expect(await screen.findByLabelText('记一句')).toBeInTheDocument();
+    const card = (await screen.findByText('买牛奶')).closest('li') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '更多操作' }));
+    await userEvent.click(screen.getByRole('button', { name: '升级成笔记' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '笔记' })).toHaveAttribute('aria-current', 'page'));
+    expect(screen.getByTestId('notes-placeholder')).toHaveAttribute('data-open-note', m.id);
   });
 });

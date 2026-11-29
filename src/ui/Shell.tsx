@@ -6,12 +6,21 @@ import type { Services } from '../app/services';
 import { CalendarPage } from './CalendarPage';
 import { EventEditor } from './EventEditor';
 import { ExportReminder } from './ExportReminder';
+import { MemosPage } from './MemosPage';
 import { Settings } from './Settings';
 import { SyncBanner } from './SyncBanner';
 import { TodosPage } from './TodosPage';
 import { useSyncStatus } from './useSyncStatus';
 
-type Tab = 'todos' | 'calendar' | 'settings';
+type Tab = 'todos' | 'calendar' | 'memos' | 'notes' | 'settings';
+
+/** The notes page's filter. Lives here so a label or a conflict mark elsewhere can open the page already filtered. */
+export interface NotesFilter {
+  label: string | null;
+  conflicts: boolean;
+  archived: boolean;
+}
+const NO_FILTER: NotesFilter = { label: null, conflicts: false, archived: false };
 
 const today = (): string => {
   const tz = deviceTimeZone();
@@ -21,6 +30,8 @@ const today = (): string => {
 const NAV: { tab: Tab; label: string }[] = [
   { tab: 'todos', label: '待办' },
   { tab: 'calendar', label: '日历' },
+  { tab: 'memos', label: '备忘' },
+  { tab: 'notes', label: '笔记' },
   { tab: 'settings', label: '设置' },
 ];
 
@@ -39,6 +50,9 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const [day, setDay] = useState(today);
   // What the event editor shows: a new event's day, an event, or one occurrence of a repeating event.
   const [editing, setEditing] = useState<{ initial: EventRecord | { date: string }; occurrence?: Occurrence } | null>(null);
+  // The note the notes page shows: an id, 'new' for a blank one, or none. Set before switching to the 笔记 tab.
+  const [openNoteId, setOpenNoteId] = useState<string | 'new' | null>(null);
+  const [notesFilter, setNotesFilter] = useState<NotesFilter>(NO_FILTER);
   const { status } = useSyncStatus(repo, engine);
   const signingOut = useRef(false);
   const [signOutBusy, setSignOutBusy] = useState(false);
@@ -113,6 +127,21 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               onOpenEvent={(e) => setEditing({ initial: e })}
               onOpenOccurrence={(o) => setEditing({ initial: o.event, occurrence: o })}
             />
+          )}
+          {tab === 'memos' && (
+            <MemosPage
+              services={services}
+              onOpenNote={(id) => {
+                setOpenNoteId(id);
+                setTab('notes');
+              }}
+            />
+          )}
+          {/* Task 6 replaces this placeholder with the notes page, wired to openNoteId and notesFilter. */}
+          {tab === 'notes' && (
+            <section className="page" data-testid="notes-placeholder" data-open-note={openNoteId ?? ''} data-filter={JSON.stringify(notesFilter)}>
+              <p className="muted empty">笔记</p>
+            </section>
           )}
           {tab === 'settings' && <Settings services={services} />}
           {editing && (

@@ -1217,3 +1217,154 @@ button.restore {
   text-align: left;
   overflow-wrap: anywhere;
 }
+
+/* Memos and notes: the six card colours (light first, dark below). */
+:root {
+  --note-red: #fde4e4;
+  --note-orange: #fdebd8;
+  --note-yellow: #fbf3c9;
+  --note-green: #e0f3e1;
+  --note-blue: #dfeafc;
+  --note-purple: #ece3f9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --note-red: #5a2b2b;
+    --note-orange: #5a3f25;
+    --note-yellow: #55501f;
+    --note-green: #274a2b;
+    --note-blue: #26405f;
+    --note-purple: #43305e;
+  }
+}
+
+.note-red {
+  background: var(--note-red);
+}
+.note-orange {
+  background: var(--note-orange);
+}
+.note-yellow {
+  background: var(--note-yellow);
+}
+.note-green {
+  background: var(--note-green);
+}
+.note-blue {
+  background: var(--note-blue);
+}
+.note-purple {
+  background: var(--note-purple);
+}
+
+.memos-page button {
+  min-height: 44px;
+}
+
+.memo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.memo-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.memo-card.archived {
+  opacity: 0.6;
+}
+
+.memo-card .memo-copy {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 12px;
+  border-radius: 12px;
+}
+
+.memo-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.memo-card .memo-more {
+  flex: none;
+  min-width: 44px;
+  border: none;
+  background: none;
+  font-size: 20px;
+  padding: 0 8px;
+}
+
+.memo-pin {
+  position: absolute;
+  right: 48px;
+  top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px);
+  background: var(--text);
+  color: var(--bg);
+  padding: 8px 16px;
+  border-radius: 20px;
+  z-index: 15;
+}
+
+.note-actions {
+  align-self: flex-end;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  display: grid;
+  gap: 8px;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.note-actions button {
+  min-height: 44px;
+}
+
+.note-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.note-colors .note-color-btn {
+  flex: 1 0 44px;
+  min-width: 44px;
+}
+
+.note-color-btn[aria-pressed='true'] {
+  outline: 2px solid var(--brand);
+}
+
+.memo-editor textarea {
+  width: 100%;
+  font-size: 16px;
+}
