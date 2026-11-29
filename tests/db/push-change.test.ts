@@ -144,7 +144,7 @@ describe('push_change: beyond the brief', () => {
   it('update, delete and restore of a missing row are invalid', async () => {
     for (const k of ['update', 'delete', 'restore'] as const) {
       const r = await push(A, op(k, randomUUID(), { title: 'x' }, 0));
-      expect(r).toEqual({ status: 'invalid', conflict: false, rev: null, record: null, message: 'record not found' });
+      expect(r).toEqual({ status: 'invalid', conflict: false, rev: null, record: null, copies: 0, message: 'record not found' });
     }
   });
   it("another user's row is neither changed nor leaked by update, delete or restore", async () => {

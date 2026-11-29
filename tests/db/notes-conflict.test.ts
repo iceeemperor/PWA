@@ -210,6 +210,35 @@ describe('notes: conflict copies', () => {
     expect(await rows('notes', 'true')).toHaveLength(0);
   });
 
+  it('a copy is always kind note, even from a memo (stale edit, trashed, purged)', async () => {
+    const a = await push('notes', { kind: 'insert', id: N1, fields: { kind: 'memo', title: 'm', body: 'v1' } });
+    await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v2' } });
+    expect(await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v3' } })).toMatchObject({ copies: 1 });
+    await trashAt(t, N1, 1, 'notes');
+    expect(await push('notes', { kind: 'update', id: N1, fields: { body: 'late' } })).toMatchObject({ status: 'dropped_trashed', copies: 1 });
+    await trashAt(t, N1, 31, 'notes');
+    await t.asRole('postgres');
+    await t.pg.query('select purge_expired()');
+    expect(await push('notes', { kind: 'update', id: N1, fields: { body: 'later' } })).toMatchObject({ status: 'dropped_purged', copies: 1 });
+    const cs = await copiesOf();
+    expect(cs).toHaveLength(3);
+    expect(cs.map(c => c.kind)).toEqual(['note', 'note', 'note']);
+  });
+
+  it('a title with surrounding spaces is used trimmed in the copy title and the label', async () => {
+    const a = await push('notes', { kind: 'insert', id: N1, fields: { title: '  周报  ', body: 'v1' } });
+    await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v2' } });
+    await push('notes', { kind: 'update', id: N1, base_rev: a.rev, fields: { body: 'v3' } });
+    const [c] = await copiesOf();
+    expect(c.origin.source_label).toBe('周报');
+    expect(TITLE_RE.exec(c.title)?.[1]).toBe("周报");
+  });
+
+  it('every push_change result has copies, invalid ones included', async () => {
+    expect(await push('notes', { kind: 'update', id: randomUUID(), fields: {} })).toMatchObject({ status: 'invalid', copies: 0 });
+    expect(await push('notes', { kind: 'insert', id: randomUUID(), fields: { kind: 'bogus' } })).toMatchObject({ status: 'invalid', copies: 0 });
+  });
+
   it('conflict_copy cannot be called by a signed-in user or anon', async () => {
     for (const as of ['authenticated', 'anon'] as const) {
       if (as === 'anon') await t.asRole('anon'); else await t.asUser(A);

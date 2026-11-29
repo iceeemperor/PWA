@@ -283,7 +283,7 @@ describe('import_backup: a taken occurrence (stage 4, plan decision 15)', () => 
     expect(r).toEqual({ added: 2, restored: 0, skipped: { exists: 1, occurrence_taken: 1 } });
     expect(await rowOfRaw(t, o1, 'event_overrides')).toMatchObject({ done: false, rev: before.rev, purged_at: null });
     expect((await rowOfRaw(t, o0, 'event_overrides')).purged_at).not.toBeNull();
-    expect(await rowOfRaw(t, other, 'event_overrides')).toMatchObject({ occurrence_date: expect.anything() });
+    expect(await rowOfRaw(t, other, 'event_overrides')).toMatchObject({ occurrence_date: '2026-12-07', done: true, deleted_at: null });
     expect(await rowOf(id1)).toMatchObject({ title: 'from file' });
   });
 

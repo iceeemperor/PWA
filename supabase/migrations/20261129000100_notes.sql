@@ -233,7 +233,7 @@ revoke execute on function public.push_fields_problem(text, jsonb, text[]) from 
 -- row): it is part of the caller's transaction, so a replayed op_id never makes a second one.
 -- Title (plan decision 6): 冲突副本：{title}（YYYY-MM-DD HH:MM）. An empty title (blank after trimming) gives the first
 -- line of the body, with the same rule as firstLine in src/notes/markdown.ts (strip leading Markdown markers, trim, cut
--- to 20 code points), then 无标题. The time is now() in p_tz (the pusher's zone; UTC when null). The copy has no
+-- to 20 code points), then 无标题. The copy is always kind 'note' (even from a memo). The time is now() in p_tz, the pusher's zone name (an unknown name, or null, means UTC). The copy has no
 -- labels, no colour, is not pinned or archived; origin.overwritten_at is written in UTC with seconds and a zone, which
 -- the client validators accept. Only push_change calls it (it runs as the owner), so nobody else may execute it.
 create function conflict_copy(p_uid uuid, p_table text, p_id uuid, p_old jsonb, p_tz text) returns void
@@ -243,21 +243,24 @@ set search_path = public, pg_temp
 as $$
 declare
   -- The characters JavaScript's String.prototype.trim removes, as in todos_title_not_blank.
-  v_ws     constant text := E' \t\n\f\r\u000B                 　﻿';
-  v_ws_re  constant text := '[ \t\n\f\r\u000B   -     　﻿]';
+  v_ws     constant text := E' \t\n\f\r\u000B\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
+  v_ws_re  constant text := '[ \t\n\f\r\u000B\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
   v_title  text := coalesce(p_old ->> 'title', '');
   v_body   text := coalesce(p_old ->> 'body', '');
   v_label  text;
   v_line   text;
   v_next   text;
-  v_tz     text := coalesce(p_tz, 'UTC');
+  v_tz     text;
 begin
   if p_table <> 'notes' then
     return;
   end if;
+  -- The pusher's zone, only a name Postgres knows, else UTC (looked up here, so only when a copy is made).
+  select n.name into v_tz from pg_catalog.pg_timezone_names n where n.name = p_tz limit 1;
+  v_tz := coalesce(v_tz, 'UTC');
 
   if btrim(v_title, v_ws) <> '' then
-    v_label := v_title;
+    v_label := btrim(v_title, v_ws);
   else
     v_line := null;
     select btrim(l, v_ws) into v_line
@@ -281,7 +284,7 @@ begin
   insert into public.notes (id, user_id, kind, title, body, checklist, origin)
   values (
     gen_random_uuid(), p_uid,
-    coalesce(nullif(p_old ->> 'kind', ''), 'note'),
+    'note',
     '冲突副本：' || v_label || '（' || to_char(now() at time zone v_tz, 'YYYY-MM-DD HH24:MI') || '）',
     v_body,
     coalesce(p_old -> 'checklist', '[]'::jsonb),
@@ -321,7 +324,6 @@ declare
   v_dropped  text;
   v_result   jsonb;
   v_problem  text;
-  v_tz       text;
   v_copies   int := 0;
   v_ck       text[];
 begin
@@ -334,11 +336,11 @@ begin
 
   begin
     if jsonb_typeof(p_op) is distinct from 'object' then
-      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                 'message', 'operation must be a JSON object');
     end if;
     if (p_op ->> 'op_id') is null or (p_op ->> 'id') is null then
-      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                 'message', 'op_id and id are required');
     end if;
     v_op_id    := (p_op ->> 'op_id')::uuid;
@@ -346,16 +348,13 @@ begin
     v_kind     := p_op ->> 'kind';
     v_base_rev := (p_op ->> 'base_rev')::bigint;
     v_fields   := coalesce(p_op -> 'fields', '{}'::jsonb);
-    -- The pusher's time zone, for the title of a conflict copy: only a name Postgres knows, else UTC.
-    select n.name into v_tz from pg_catalog.pg_timezone_names n where n.name = p_op ->> 'tz' limit 1;
-    v_tz := coalesce(v_tz, 'UTC');
 
     if v_kind is null or v_kind not in ('insert', 'update', 'delete', 'restore') then
-      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                 'message', 'unknown kind');
     end if;
     if jsonb_typeof(v_fields) <> 'object' then
-      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                 'message', 'fields must be a JSON object');
     end if;
 
@@ -379,12 +378,12 @@ begin
 
     if v_row is null then
       if v_kind <> 'insert' then
-        return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+        return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                   'message', 'record not found');
       end if;
       v_problem := public.push_fields_problem(p_table, v_fields, v_ins_cols);
       if v_problem is not null then
-        return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+        return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                   'message', v_problem);
       end if;
       select coalesce(jsonb_object_agg(x, v_fields -> x), '{}') into v_fields from unnest(v_ins_cols) x;
@@ -403,7 +402,7 @@ begin
       if v_kind in ('insert', 'update') then
         v_problem := public.push_fields_problem(p_table, v_fields, v_cols);
         if v_problem is not null then
-          return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+          return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                     'message', v_problem);
         end if;
         select coalesce(jsonb_object_agg(x, v_fields -> x), '{}') into v_fields from unnest(v_cols) x;
@@ -412,7 +411,7 @@ begin
         if v_conflict and exists (
           select 1 from public.sync_tables s, unnest(s.copy_fields) f
            where s.name = p_table and f = any (v_cols) and v_row -> f is distinct from v_fields -> f) then
-          perform public.conflict_copy(v_uid, p_table, v_id, v_row, v_tz);
+          perform public.conflict_copy(v_uid, p_table, v_id, v_row, p_op ->> 'tz');
           v_copies := 1;
         end if;
         if cardinality(v_cols) > 0 then
@@ -444,7 +443,7 @@ begin
       if cardinality(v_ck) > 0 and public.push_fields_problem(p_table, v_fields, v_ck) is null
          and exists (select 1 from unnest(v_ck) f where v_row -> f is distinct from v_fields -> f) then
         perform public.conflict_copy(v_uid, p_table, v_id,
-          v_row || (select jsonb_object_agg(f, v_fields -> f) from unnest(v_ck) f), v_tz);
+          v_row || (select jsonb_object_agg(f, v_fields -> f) from unnest(v_ck) f), p_op ->> 'tz');
         v_copies := 1;
       end if;
     end if;
@@ -464,7 +463,7 @@ begin
     when check_violation or not_null_violation or unique_violation or invalid_text_representation
       or datetime_field_overflow or invalid_datetime_format or numeric_value_out_of_range
       or string_data_right_truncation then
-      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null,
+      return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                 'message', sqlerrm);
   end;
 end
