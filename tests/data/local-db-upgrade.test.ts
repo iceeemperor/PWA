@@ -1,5 +1,5 @@
 import { openDB, type IDBPDatabase } from 'idb';
-import { seedVersion1, seedVersion2 } from '../helpers/version1-db';
+import { seedVersion1, seedVersion2, seedVersion3 } from '../helpers/version1-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDb, SCHEMA_VERSION, type LocalDb } from '../../src/data/local-db';
 import { OWNER_SIGNED_IN, OWNER_USER_ID } from '../../src/data/owner';
@@ -41,12 +41,12 @@ const keep = <T extends { close(): void }>(d: T): T => {
   return d;
 };
 
-describe('local db version 3', () => {
-  it('SCHEMA_VERSION is 3', () => {
-    expect(SCHEMA_VERSION).toBe(3);
+describe('local db version 4', () => {
+  it('SCHEMA_VERSION is 4', () => {
+    expect(SCHEMA_VERSION).toBe(4);
   });
 
-  it('upgrading a version 1 database straight to version 3 keeps todos, the queue, db_id, export date and owner, and resets the cursor', async () => {
+  it('upgrading a version 1 database straight to version 4 keeps todos, the queue, db_id, export date and owner, and resets the cursor', async () => {
     const name = uniqueName();
     const v1 = await seedVersion1(name, {
       todos: [todo1],
@@ -56,13 +56,15 @@ describe('local db version 3', () => {
     v1.close();
 
     const db = keep(await openLocalDb(name));
-    expect(db.raw.version).toBe(3);
+    expect(db.raw.version).toBe(4);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.raw.getAll('queue')).toEqual([op1, op2]);
     expect(db.raw.objectStoreNames.contains('events')).toBe(true);
     expect(await db.raw.getAll('events')).toEqual([]);
     expect(db.raw.objectStoreNames.contains('event_overrides')).toBe(true);
     expect(await db.raw.getAll('event_overrides')).toEqual([]);
+    expect(db.raw.objectStoreNames.contains('notes')).toBe(true);
+    expect(await db.raw.getAll('notes')).toEqual([]);
     expect(await db.getMeta('cursor')).toBe(0);
     expect(db.dbId).toBe(ID);
     expect(await db.getMeta('db_id')).toBe(ID);
@@ -73,7 +75,7 @@ describe('local db version 3', () => {
     expect(await db.raw.add('queue', { op_id: 'next' })).toBe(3);
   });
 
-  it('a later open at version 3 does not reset the cursor again', async () => {
+  it('a later open at version 4 does not reset the cursor again', async () => {
     const name = uniqueName();
     (await seedVersion1(name, { todos: [], queue: [], meta: { db_id: ID, cursor: 9 } })).close();
     const a = await openLocalDb(name);
@@ -83,12 +85,13 @@ describe('local db version 3', () => {
     expect(await b.getMeta('cursor')).toBe(40);
   });
 
-  it('a fresh install creates every store at version 3', async () => {
+  it('a fresh install creates every store at version 4', async () => {
     const db = keep(await openLocalDb(uniqueName()));
-    expect(db.raw.version).toBe(3);
-    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'queue', 'todos']);
+    expect(db.raw.version).toBe(4);
+    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'notes', 'queue', 'todos']);
     expect(await db.getMeta('cursor')).toBe(0);
-    const tx = db.raw.transaction(['events', 'event_overrides']);
+    const tx = db.raw.transaction(['events', 'event_overrides', 'notes']);
+    expect(tx.objectStore('notes').keyPath).toBe('id');
     expect(tx.objectStore('events').keyPath).toBe('id');
     expect(tx.objectStore('event_overrides').keyPath).toBe('id');
     await tx.done;
@@ -114,14 +117,14 @@ describe('local db version 3', () => {
     await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
     old.close();
     const db = keep(await opening);
-    expect(db.raw.version).toBe(3);
+    expect(db.raw.version).toBe(4);
     expect(db.dbId).toBe(ID);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.getMeta('cursor')).toBe(0);
     expect(onVersionChange).not.toHaveBeenCalled();
   });
 
-  it('upgrading a version 2 database keeps everything, adds event_overrides and resets the cursor', async () => {
+  it('upgrading a version 2 database keeps everything, adds event_overrides and notes and resets the cursor', async () => {
     const name = uniqueName();
     const event1 = {
       id: '00000000-0000-4000-8000-000000000301', user_id: OWNER, created_at: '2026-11-22T00:00:00.000Z',
@@ -146,8 +149,8 @@ describe('local db version 3', () => {
     v2.close();
 
     const db = keep(await openLocalDb(name));
-    expect(db.raw.version).toBe(3);
-    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'queue', 'todos']);
+    expect(db.raw.version).toBe(4);
+    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'notes', 'queue', 'todos']);
     expect(await db.raw.getAll('event_overrides')).toEqual([]);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.raw.getAll('events')).toEqual([event1, trashedEvent]);
@@ -159,7 +162,7 @@ describe('local db version 3', () => {
     expect(await db.raw.add('queue', { op_id: 'next' })).toBe(5);
   });
 
-  it('a later open at version 3 after a version 2 upgrade does not reset the cursor again', async () => {
+  it('a later open at version 4 after a version 2 upgrade does not reset the cursor again', async () => {
     const name = uniqueName();
     (await seedVersion2(name, { todos: [], events: [], queue: [], meta: { db_id: ID, cursor: 9 } })).close();
     const a = await openLocalDb(name);
@@ -170,7 +173,7 @@ describe('local db version 3', () => {
     expect(await b.getMeta('cursor')).toBe(40);
   });
 
-  it('a stage 2 tab that keeps version 2 open makes the version 3 open report blocked; it opens once that tab closes', async () => {
+  it('a stage 2 tab that keeps version 2 open makes the version 4 open report blocked; it opens once that tab closes', async () => {
     const name = uniqueName();
     const old = await seedVersion2(name, { todos: [todo1], events: [], queue: [op1], meta: { db_id: ID, cursor: 7 } });
     const onBlocked = vi.fn();
@@ -178,7 +181,83 @@ describe('local db version 3', () => {
     await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
     old.close();
     const db = keep(await opening);
-    expect(db.raw.version).toBe(3);
+    expect(db.raw.version).toBe(4);
+    expect(await db.raw.getAll('todos')).toEqual([todo1]);
+    expect(await db.raw.getAll('queue')).toEqual([op1]);
+    expect(await db.getMeta('cursor')).toBe(0);
+  });
+
+  it('upgrading a version 3 database keeps everything, adds notes and resets the cursor', async () => {
+    const name = uniqueName();
+    const event1 = {
+      id: '00000000-0000-4000-8000-000000000301', user_id: OWNER, created_at: '2026-11-22T00:00:00.000Z',
+      updated_at: '2026-11-23T00:00:00.000Z', rev: 900, deleted_at: null, purged_at: null,
+      title: '会', all_day: true, starts_at: '2026-11-23', ends_at: null, tz: null,
+      note: 'n', important: true, done: false, rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    };
+    const override1 = {
+      id: '00000000-0000-4000-8000-000000000401', user_id: OWNER, created_at: '2026-11-28T00:00:00.000Z',
+      updated_at: '2026-11-28T00:00:00.000Z', rev: 950, deleted_at: null, purged_at: null,
+      event_id: event1.id, occurrence_date: '2026-11-30', done: true, cancelled: false, title: null, starts_at: null, ends_at: null, note: null,
+    };
+    const eventOp = {
+      seq: 3, op_id: '00000000-0000-4000-8000-000000000203', table: 'events', id: event1.id, kind: 'update',
+      base_rev: 900, fields: { title: '会' }, failed: null,
+    };
+    const failedOverrideOp = {
+      seq: 4, op_id: '00000000-0000-4000-8000-000000000204', table: 'event_overrides', id: override1.id, kind: 'insert',
+      base_rev: null, fields: { done: true }, failed: { reason: 'network' },
+    };
+    const meta = {
+      db_id: ID, cursor: 950, last_export_at: '2026-11-28T00:00:00.000Z', [OWNER_USER_ID]: OWNER, [OWNER_SIGNED_IN]: true,
+      weather_city: { name: '上海', lat: 31.2, lon: 121.5 }, agenda_sort: 'priority',
+    };
+    const v3 = await seedVersion3(name, {
+      todos: [todo1], events: [event1], event_overrides: [override1], queue: [op1, op2, eventOp, failedOverrideOp], meta,
+    });
+    v3.close();
+
+    const db = keep(await openLocalDb(name));
+    expect(db.raw.version).toBe(4);
+    expect([...db.raw.objectStoreNames].sort()).toEqual(['event_overrides', 'events', 'meta', 'notes', 'queue', 'todos']);
+    expect(await db.raw.getAll('notes')).toEqual([]);
+    expect(await db.raw.getAll('todos')).toEqual([todo1]);
+    expect(await db.raw.getAll('events')).toEqual([event1]);
+    expect(await db.raw.getAll('event_overrides')).toEqual([override1]);
+    // Pending and failed ops alike, in seq order, untouched.
+    expect(await db.raw.getAll('queue')).toEqual([op1, op2, eventOp, failedOverrideOp]);
+    expect(db.dbId).toBe(ID);
+    // An older version's pulls skipped notes rows but moved the cursor past them: download everything again.
+    expect(await db.getMeta('cursor')).toBe(0);
+    for (const [k, v] of Object.entries(meta)) if (k !== 'cursor') expect(await db.getMeta(k), k).toEqual(v);
+    expect(await db.raw.add('queue', { op_id: 'next' })).toBe(5);
+    // The new store works in one transaction with the others (what the sync engine does).
+    const tx = db.raw.transaction(['todos', 'notes', 'events', 'event_overrides', 'queue', 'meta'], 'readwrite');
+    await tx.objectStore('notes').put({ id: 'n1' });
+    await tx.done;
+    expect(await db.raw.getAll('notes')).toEqual([{ id: 'n1' }]);
+  });
+
+  it('a later open at version 4 after a version 3 upgrade does not reset the cursor again', async () => {
+    const name = uniqueName();
+    (await seedVersion3(name, { todos: [], events: [], event_overrides: [], queue: [], meta: { db_id: ID, cursor: 9 } })).close();
+    const a = await openLocalDb(name);
+    expect(await a.getMeta('cursor')).toBe(0);
+    await a.setMeta('cursor', 40);
+    a.close();
+    const b = keep(await openLocalDb(name));
+    expect(await b.getMeta('cursor')).toBe(40);
+  });
+
+  it('a stage 3 tab that keeps version 3 open makes the version 4 open report blocked; it opens once that tab closes', async () => {
+    const name = uniqueName();
+    const old = await seedVersion3(name, { todos: [todo1], events: [], event_overrides: [], queue: [op1], meta: { db_id: ID, cursor: 7 } });
+    const onBlocked = vi.fn();
+    const opening = openLocalDb(name, { onBlocked });
+    await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
+    old.close();
+    const db = keep(await opening);
+    expect(db.raw.version).toBe(4);
     expect(await db.raw.getAll('todos')).toEqual([todo1]);
     expect(await db.raw.getAll('queue')).toEqual([op1]);
     expect(await db.getMeta('cursor')).toBe(0);

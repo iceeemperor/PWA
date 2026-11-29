@@ -164,13 +164,13 @@ describe('todos: constraints', () => {
 });
 
 describe('sync bookkeeping tables', () => {
-  it('sync_tables lists event_overrides, events and todos and is readable but not writable by signed-in users', async () => {
+  it('sync_tables lists event_overrides, events, notes and todos and is readable but not writable by signed-in users', async () => {
     await t.asUser(A);
-    expect((await t.pg.query('select name, copy_fields from sync_tables order by name')).rows).toEqual([{ name: 'event_overrides', copy_fields: [] }, { name: 'events', copy_fields: [] }, { name: 'todos', copy_fields: [] }]);
+    expect((await t.pg.query('select name, copy_fields from sync_tables order by name')).rows).toEqual([{ name: 'event_overrides', copy_fields: [] }, { name: 'events', copy_fields: [] }, { name: 'notes', copy_fields: ['title', 'body', 'checklist'] }, { name: 'todos', copy_fields: [] }]);
     await expect(t.pg.query(`insert into sync_tables (name) values ('x')`)).rejects.toThrow(/permission denied/);
     await expect(t.pg.query(`update sync_tables set copy_fields = '{title}'`)).rejects.toThrow(/permission denied/);
     await expect(t.pg.query('delete from sync_tables')).rejects.toThrow(/permission denied/);
-    await t.asRole('postgres'); expect((await t.pg.query('select * from sync_tables order by name')).rows).toEqual([{ name: 'event_overrides', copy_fields: [] }, { name: 'events', copy_fields: [] }, { name: 'todos', copy_fields: [] }]);
+    await t.asRole('postgres'); expect((await t.pg.query('select * from sync_tables order by name')).rows).toEqual([{ name: 'event_overrides', copy_fields: [] }, { name: 'events', copy_fields: [] }, { name: 'notes', copy_fields: ['title', 'body', 'checklist'] }, { name: 'todos', copy_fields: [] }]);
   });
   it('anon cannot read or write sync_tables', async () => {
     await t.asRole('anon');

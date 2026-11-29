@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBackup } from '../../src/backup/validate';
 import { validateEventFields } from '../../src/data/validate-event-fields';
 import { validateTodoFields } from '../../src/data/validate-fields';
+import { validateNoteFields } from '../../src/data/validate-note-fields';
 import { validateOverrideFields } from '../../src/data/validate-override-fields';
 import { createTestDb, TEST_USER_A as A, type TestDb } from './harness';
 
@@ -459,6 +460,187 @@ describe('event override field rules agree: validateOverrideFields and push_chan
     expect(overrideBackupAccepts(over), 'validateBackup').toBe(false);
     expect(await overridePushAccepts(over), 'push_change insert').toBe(true);
     expect(await overrideUpdateAccepts(over), 'push_change update').toBe(true);
+  });
+});
+
+// Notes (stage 4): whole records against a valid note, one rule broken (or kept) per case. Four columns: the Repo's
+// validator (validateNoteFields), the backup validator, push_change (insert and update) and the table's own CHECKs
+// (a raw insert, for any other write path). All four must agree on every case; the only allowed difference is a value
+// the cloud cannot tell apart from a good one (see NOTE_CLIENT_ONLY_REFUSALS).
+const N1 = '00000000-0000-4000-8000-0000000000b1';
+const ORIGIN: Row = { source_table: 'notes', source_id: N1, source_label: 'a', overwritten_at: '2026-11-29T00:00:00Z' };
+const goodNote = (over: Row = {}): Row => ({
+  kind: 'note', title: '', body: '', checklist: [], color: null, pinned: false, labels: [], archived: false, origin: null,
+  encrypted: false, crypto: null, ...over,
+});
+type NoteCase = [name: string, over: Row, ok: boolean];
+const NOTE_CASES: NoteCase[] = [
+  ['the defaults', {}, true],
+  ['memo with empty title', { kind: 'memo', title: '' }, true],
+  ['a note with title and body', { title: '买菜', body: '牛奶\n鸡蛋' }, true],
+  ['colour red', { color: 'red' }, true],
+  ['colour orange', { color: 'orange' }, true],
+  ['colour yellow', { color: 'yellow' }, true],
+  ['colour green', { color: 'green' }, true],
+  ['colour blue', { color: 'blue' }, true],
+  ['colour purple', { color: 'purple' }, true],
+  ['pinned and archived', { pinned: true, archived: true }, true],
+  ['padded labels', { labels: [' 工作 ', '生活'] }, true],
+  ['20 labels', { labels: Array.from({ length: 20 }, (_, i) => `l${i}`) }, true],
+  ['a 50-character label', { labels: ['字'.repeat(50)] }, true],
+  ['a 50-code-point label of emoji', { labels: [String.fromCodePoint(0x1f600).repeat(50)] }, true],
+  ['labels that differ only in case', { labels: ['a', 'A'] }, true],
+  ['a checklist', { checklist: [{ id: 'a', text: '', done: true }, { id: 'b', text: 'x', done: false }] }, true],
+  ['an origin', { origin: ORIGIN }, true],
+  ['an origin with fractional seconds and an offset', { origin: { ...ORIGIN, overwritten_at: '2026-11-29T08:00:00.123+08:00' } }, true],
+  ['a body of spaces', { body: '   ' }, true],
+  ['unknown kind', { kind: 'todo' }, false],
+  ['a null kind', { kind: null }, false],
+  ['colour outside the six', { color: 'pink' }, false],
+  ['an empty colour', { color: '' }, false],
+  ['an uppercase colour', { color: 'Red' }, false],
+  ['a null title', { title: null }, false],
+  ['a null body', { body: null }, false],
+  ['body with U+0000', { body: 'a\u0000b' }, false],
+  ['title with U+0000', { title: 'a\u0000b' }, false],
+  ['a lone surrogate in the body', { body: `a${LONE_HI}b` }, false],
+  ['labels that are not an array', { labels: 'a' }, false],
+  ['labels that are null', { labels: null }, false],
+  ['labels that are an object', { labels: { a: 1 } }, false],
+  ['labels with a blank one', { labels: ['工作', '  '] }, false],
+  ['labels with an empty one', { labels: [''] }, false],
+  ['labels with a full-width blank one', { labels: ['　'] }, false],
+  ['labels with a tab and newline one', { labels: ['\t\n'] }, false],
+  ['labels with a BOM one', { labels: ['﻿'] }, false],
+  ['a non-string label', { labels: [1] }, false],
+  ['a null label', { labels: [null] }, false],
+  ['labels with a duplicate', { labels: ['工作', '工作'] }, false],
+  ['a 51-character label', { labels: ['字'.repeat(51)] }, false],
+  ['a 51-code-point label of emoji', { labels: [String.fromCodePoint(0x1f600).repeat(51)] }, false],
+  ['21 labels', { labels: Array.from({ length: 21 }, (_, i) => `l${i}`) }, false],
+  ['a NUL in a label', { labels: [`a${NUL}`] }, false],
+  ['checklist item without done', { checklist: [{ id: 'a', text: 'x' }] }, false],
+  ['checklist item with an empty id', { checklist: [{ id: '', text: 'x', done: false }] }, false],
+  ['checklist item with an extra key', { checklist: [{ id: 'a', text: 'x', done: false, y: 1 }] }, false],
+  ['checklist item that is not an object', { checklist: ['x'] }, false],
+  ['a checklist that is not an array', { checklist: {} }, false],
+  ['a null checklist', { checklist: null }, false],
+  ['a NUL in a checklist text', { checklist: [{ id: 'a', text: `a${NUL}`, done: false }] }, false],
+  ['origin with an extra key', { origin: { ...ORIGIN, x: 1 } }, false],
+  ['origin without a key', { origin: { source_table: 'notes', source_id: N1, source_label: 'a' } }, false],
+  ['origin that is a string', { origin: 'x' }, false],
+  ['origin that is an array', { origin: [] }, false],
+  ['origin with an empty source_table', { origin: { ...ORIGIN, source_table: '' } }, false],
+  ['origin with a source_id that is not a uuid', { origin: { ...ORIGIN, source_id: 'nope' } }, false],
+  ['origin with an uppercase source_id', { origin: { ...ORIGIN, source_id: N1.toUpperCase() } }, false],
+  ['origin with a numeric source_label', { origin: { ...ORIGIN, source_label: 5 } }, false],
+  ['origin with a date only for overwritten_at', { origin: { ...ORIGIN, overwritten_at: '2026-11-29' } }, false],
+  ['origin with no zone in overwritten_at', { origin: { ...ORIGIN, overwritten_at: '2026-11-29T00:00:00' } }, false],
+  ['pinned null', { pinned: null }, false],
+  ['archived null', { archived: null }, false],
+  ['encrypted true', { encrypted: true }, false],
+  ['encrypted null', { encrypted: null }, false],
+  ['crypto set', { crypto: {} }, false],
+  ['crypto as a string', { crypto: 'x' }, false],
+];
+// Wrong JSON types for a scalar column: push_change and the client refuse them. The table CHECKs are not asked: the
+// column types do that job there (and jsonb_populate_record may coerce 5 to '5' before any CHECK runs).
+const NOTE_TYPE_CASES: NoteCase[] = [
+  ['a numeric kind', { kind: 1 }, false],
+  ['a numeric colour', { color: 5 }, false],
+  ['a numeric body', { body: 5 }, false],
+  ['pinned as a number', { pinned: 1 }, false],
+  ['archived as a string', { archived: 'yes' }, false],
+  ['encrypted as a string', { encrypted: 'false' }, false],
+];
+// Values the cloud's CHECKs accept but the client refuses: a CHECK cannot consult a calendar, so a timestamp that has
+// the right shape but is not a real day, or lies outside the years 2000-9999, only fails on the client.
+const NOTE_CLIENT_ONLY_REFUSALS: [name: string, over: Row][] = [
+  ['origin with an impossible day in overwritten_at', { origin: { ...ORIGIN, overwritten_at: '2026-02-30T00:00:00Z' } }],
+  ['origin with overwritten_at before the year 2000', { origin: { ...ORIGIN, overwritten_at: '1999-12-31T23:59:59Z' } }],
+];
+
+const backupNoteRow = (over: Row): Row => ({
+  id: randomUUID(), created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null, ...goodNote(over),
+});
+const noteBackupAccepts = (over: Row): boolean =>
+  validateBackup({ format: 'productivity-app-export', version: 1, exported_at: '2026-11-05T12:00:00.000Z', tables: { notes: [backupNoteRow(over)] } }).ok;
+function noteClientAccepts(over: Row): boolean {
+  try {
+    validateNoteFields(goodNote(over) as never);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function notePush(op: Row): Promise<Row> {
+  return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', ['notes', JSON.stringify(op)])).rows[0].r;
+}
+/** Inserts the whole note through push_change. A request the database cannot even parse counts as refused. */
+async function notePushAccepts(over: Row): Promise<boolean> {
+  await t.asUser(A);
+  try {
+    return (await notePush({ op_id: randomUUID(), id: randomUUID(), kind: 'insert', base_rev: null, fields: goodNote(over) })).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+/** The same record as an update of a live note (the CHECKs see the merged row). */
+async function noteUpdateAccepts(over: Row): Promise<boolean> {
+  await t.asUser(A);
+  const id = randomUUID();
+  const first = await notePush({ op_id: randomUUID(), id, kind: 'insert', base_rev: null, fields: goodNote() });
+  expect(first.status).toBe('applied');
+  try {
+    return (await notePush({ op_id: randomUUID(), id, kind: 'update', base_rev: first.rev, fields: goodNote(over) })).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+/** A raw insert as the table owner: only the table's own CHECKs stand in the way. */
+async function noteRawAccepts(over: Row): Promise<boolean> {
+  await t.asRole('postgres');
+  const cols = ['kind', 'title', 'body', 'checklist', 'color', 'pinned', 'labels', 'archived', 'origin', 'encrypted', 'crypto'];
+  try {
+    await t.pg.query(
+      `insert into notes (id, user_id, ${cols.join(', ')}) select $1, $2, ${cols.map((c) => `r.${c}`).join(', ')}
+         from jsonb_populate_record(null::notes, $3::jsonb) r`,
+      [randomUUID(), A, JSON.stringify(goodNote(over))]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('note field rules agree: validateNoteFields, backup validator, push_change and the table CHECKs (stage 4)', () => {
+  it.each(NOTE_CASES.map((c) => [`${c[0]} → ${c[2] ? 'ok' : 'refused'}`, c] as const))('%s', async (_n, [, over, ok]) => {
+    expect(noteClientAccepts(over), 'validateNoteFields').toBe(ok);
+    expect(noteBackupAccepts(over), 'validateBackup').toBe(ok);
+    expect(await notePushAccepts(over), 'push_change insert').toBe(ok);
+    expect(await noteUpdateAccepts(over), 'push_change update').toBe(ok);
+    expect(await noteRawAccepts(over), 'table CHECKs').toBe(ok);
+  });
+
+  it.each(NOTE_TYPE_CASES.map((c) => [c[0], c] as const))('a wrong type: %s is refused by the client, the backup and push_change', async (_n, [, over]) => {
+    expect(noteClientAccepts(over), 'validateNoteFields').toBe(false);
+    expect(noteBackupAccepts(over), 'validateBackup').toBe(false);
+    expect(await notePushAccepts(over), 'push_change insert').toBe(false);
+    expect(await noteUpdateAccepts(over), 'push_change update').toBe(false);
+  });
+
+  it.each(NOTE_CLIENT_ONLY_REFUSALS)('expected exception: %s is refused by the client, accepted by the server', async (_n, over) => {
+    expect(noteClientAccepts(over), 'validateNoteFields').toBe(false);
+    expect(noteBackupAccepts(over), 'validateBackup').toBe(false);
+    expect(await notePushAccepts(over), 'push_change insert').toBe(true);
+    expect(await noteUpdateAccepts(over), 'push_change update').toBe(true);
+    expect(await noteRawAccepts(over), 'table CHECKs').toBe(true);
+  });
+
+  it('a tombstone with default content passes every note CHECK; a live row with a bad value does not', async () => {
+    await t.asRole('postgres');
+    await expect(t.pg.query(`insert into notes (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
+    await expect(t.pg.query(`insert into notes (id, user_id, kind) values ($1, $2, 'bad')`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+    await expect(t.pg.query(`insert into notes (id, user_id, encrypted) values ($1, $2, true)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
   });
 });
 

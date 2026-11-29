@@ -51,6 +51,13 @@ const override = (over: Record<string, unknown> = {}): Record<string, unknown> =
   ...over,
 });
 const withOverrides = (events: unknown[], overrides: unknown[]) => ({ ...withTodos([]), tables: { ...withTodos([]).tables, events, event_overrides: overrides } });
+const note = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: crypto.randomUUID(), kind: 'note', title: '', body: '买牛奶', checklist: [], color: null, pinned: false, labels: ['工作'],
+  archived: false, origin: null, encrypted: false, crypto: null,
+  created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null,
+  ...over,
+});
+const withNotes = (notes: unknown[]) => ({ ...withTodos([]), tables: { ...withTodos([]).tables, notes } });
 const valid = () => withTodos([todo()]);
 const withTodo = (over: Record<string, unknown>) => withTodos([todo(over)]);
 const errorsOf = (r: ReturnType<typeof validateBackup>) => (r.ok ? [] : r.errors);
@@ -79,11 +86,10 @@ describe('validateBackup', () => {
     expect(validateBackup(withTodos([t, t]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
   });
   it('rejects tables that have rows but are not supported yet, and accepts empty ones', () => {
-    expect(validateBackup({ ...valid(), tables: { ...valid().tables, notes: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup({ ...valid(), tables: { ...valid().tables, journal: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup(valid())).toMatchObject({ ok: true });
   });
-  it('accepts a file with events, keeping them, and still rejects rows in notes and journal', () => {
+  it('accepts a file with events, keeping them, and still rejects rows in journal', () => {
     const r = validateBackup(withEvents([event(), timedEvent({ ends_at: '2026-11-23T10:00', deleted_at: '2026-11-06T10:00:00.000Z' })]));
     expect(r).toMatchObject({ ok: true });
     if (r.ok) expect(r.backup.tables.events).toHaveLength(2);
@@ -224,3 +230,30 @@ describe('validateBackup: file-controlled key names in messages (F4, Task 12 min
     });
   });
 });
+
+describe('validateBackup: notes', () => {
+  it('accepts note rows and keeps them', () => {
+    const r = validateBackup(withNotes([note(), note({ kind: 'memo', color: 'blue', deleted_at: '2026-11-06T10:00:00.000Z' })]));
+    expect(r).toMatchObject({ ok: true });
+    if (r.ok) expect(r.backup.tables.notes).toHaveLength(2);
+  });
+  it('rejects a note that breaks a rule, naming the row and not echoing the value', () => {
+    const r = validateBackup(withNotes([note(), note({ labels: ['secret-value', 'secret-value'] })]));
+    expect(r).toMatchObject({ ok: false, errors: [expect.stringMatching(/^notes\[1\]/)] });
+    expect(errorsOf(r).join()).not.toContain('secret-value');
+  });
+  it('rejects an unknown or server-managed key, and a missing key', () => {
+    for (const bad of [note({ extra: 1 }), note({ user_id: ID }), note({ rev: 1 }), note({ purged_at: null })]) {
+      expect(validateBackup(withNotes([bad]))).toMatchObject({ ok: false, errors: [expect.stringMatching(/^notes\[0\]: unknown field/)] });
+    }
+    for (const k of ['kind', 'title', 'body', 'checklist', 'color', 'pinned', 'labels', 'archived', 'origin', 'encrypted', 'crypto', 'id', 'created_at']) {
+      const { [k]: _gone, ...rest } = note();
+      expect(validateBackup(withNotes([rest])), k).toMatchObject({ ok: false, errors: [expect.stringMatching(/^notes\[0\]/)] });
+    }
+  });
+  it('rejects a duplicate note id within the file', () => {
+    const n = note();
+    expect(validateBackup(withNotes([n, n]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+  });
+});
+

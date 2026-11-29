@@ -8,6 +8,7 @@ import type {
   EventFields,
   FieldsOf,
   NewFields,
+  NoteFields,
   OpKind,
   OverrideFields,
   QueuedOp,
@@ -17,6 +18,7 @@ import type {
 } from '../domain/types';
 import type { LocalDb } from './local-db';
 import { validateEventFields } from './validate-event-fields';
+import { validateNoteFields } from './validate-note-fields';
 import { InvalidRecordError, validateTodoFields } from './validate-fields';
 import { validateOverrideFields } from './validate-override-fields';
 
@@ -140,6 +142,10 @@ const SPECS: Record<TableName, TableSpec> = {
   todos: {
     defaults: () => defaultsOf('todos') as unknown as Record<string, unknown>,
     validate: (f) => validateTodoFields(f as Partial<TodoFields>),
+  },
+  notes: {
+    defaults: () => defaultsOf('notes') as unknown as Record<string, unknown>,
+    validate: (f) => validateNoteFields(f as unknown as NoteFields),
   },
   events: {
     defaults: () => defaultsOf('events') as unknown as Record<string, unknown>,

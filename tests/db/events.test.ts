@@ -254,7 +254,7 @@ describe('events: beyond the brief', () => {
 });
 
 describe('every sync table: SQL defaults equal TABLE_DEFAULTS', () => {
-  it.each(['todos', 'events', 'event_overrides'] as const)('%s: a minimal row, purged, holds exactly TABLE_DEFAULTS', async (table) => {
+  it.each(['todos', 'notes', 'events', 'event_overrides'] as const)('%s: a minimal row, purged, holds exactly TABLE_DEFAULTS', async (table) => {
     await t.asRole('postgres');
     const listed = (await t.pg.query<{ name: string }>('select name from sync_tables order by name')).rows.map(r => r.name);
     // Every sync table has its TABLE_DEFAULTS entry, and TABLE_DEFAULTS has no table the cloud lacks.
@@ -271,7 +271,9 @@ describe('every sync table: SQL defaults equal TABLE_DEFAULTS', () => {
     // A date column comes back as a Date from PGlite; every default here is null or a plain JSON value.
     expect(content(row, table)).toEqual(TABLE_DEFAULTS[table]);
     // And purge_expired resets a full row to the same values.
-    const live = table === 'events'
+    const live = table === 'notes'
+      ? `kind = 'memo', body = 'n', pinned = true, archived = true, color = 'red', labels = '["a"]', checklist = '[{"id":"s","text":"t","done":true}]', origin = '{"source_table":"todos","source_id":"${randomUUID()}","source_label":"o","overwritten_at":"2026-11-29T00:00:00Z"}'`
+      : table === 'events'
       ? `starts_at = '2026-11-23', ends_at = '2026-11-24', note = 'n', important = true, done = true`
       : table === 'event_overrides'
       ? `event_id = '${randomUUID()}', occurrence_date = '2026-12-01', done = true, cancelled = true, starts_at = '2026-12-01', ends_at = '2026-12-02', note = 'n'`

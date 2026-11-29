@@ -152,7 +152,7 @@ describe('import_backup: edge cases', () => {
     expect(await imp(A, [row({ id: tomb })], true)).toEqual({ added: 0, restored: 1, skipped: {} });
   });
   it('tables missing from the payload or not in sync_tables are ignored; a null restore flag means false', async () => {
-    expect(await impRaw(A, { tables: { notes: [row()] } })).toEqual({ added: 0, restored: 0, skipped: {} });
+    expect(await impRaw(A, { tables: { journal: [row()] } })).toEqual({ added: 0, restored: 0, skipped: {} });
     expect(await impRaw(A, {})).toEqual({ added: 0, restored: 0, skipped: {} });
     await seedRow(id1, 'x'); await makeTombstone(id1);
     expect(await impRaw(A, { tables: { todos: [row({ id: id1 })] } }, null)).toMatchObject({ skipped: { purged: 1 } });

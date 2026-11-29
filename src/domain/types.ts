@@ -1,9 +1,9 @@
-// Shared domain types. The synced tables are `todos`, (from stage 2) `events` and (from stage 3) `event_overrides`;
-// the table-keyed helper types below are the extension point for later stages.
+// Shared domain types. The synced tables are `todos`, (from stage 2) `events`, (from stage 3) `event_overrides` and
+// (from stage 4) `notes`; the table-keyed helper types below are the extension point for later stages.
 
-export type TableName = 'todos' | 'events' | 'event_overrides';
+export type TableName = 'todos' | 'notes' | 'events' | 'event_overrides';
 /** Parents before children: an override follows its event. */
-export const TABLES: readonly TableName[] = ['todos', 'events', 'event_overrides'];
+export const TABLES: readonly TableName[] = ['todos', 'notes', 'events', 'event_overrides'];
 
 export interface CommonFields {
   id: string;
@@ -71,14 +71,48 @@ export interface OverrideFields {
 
 export type OverrideRecord = CommonFields & OverrideFields;
 
+/** The six note colours; `null` is the default colour. */
+export type NoteColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
+
+/** Where a conflict copy came from: the record whose version was overwritten, and when. */
+export interface NoteOrigin {
+  source_table: string;
+  source_id: string;
+  source_label: string;
+  overwritten_at: string;
+}
+
+/**
+ * A memo (quick capture) or a note. `checklist` is stored, synced and backed up but the stage 4 UI does not use it.
+ * `labels`: at most 20 different, non-blank strings of at most 50 characters. `encrypted` is always false and
+ * `crypto` always null for now (reserved).
+ */
+export interface NoteFields {
+  kind: 'memo' | 'note';
+  title: string;
+  body: string;
+  checklist: Step[];
+  color: NoteColor | null;
+  pinned: boolean;
+  labels: string[];
+  archived: boolean;
+  origin: NoteOrigin | null;
+  encrypted: boolean;
+  crypto: null;
+}
+
+export type NoteRecord = CommonFields & NoteFields;
+
 interface FieldsByTable {
   todos: TodoFields;
+  notes: NoteFields;
   events: EventFields;
   event_overrides: OverrideFields;
 }
 
 interface NewFieldsByTable {
   todos: Pick<TodoFields, 'title'> & Partial<Omit<TodoFields, 'title'>>;
+  notes: Pick<NoteFields, 'kind'> & Partial<Omit<NoteFields, 'kind'>>;
   events: Pick<EventFields, 'title' | 'starts_at'> & Partial<Omit<EventFields, 'title' | 'starts_at'>>;
   event_overrides: Pick<OverrideFields, 'event_id' | 'occurrence_date'> & Partial<Omit<OverrideFields, 'event_id' | 'occurrence_date'>>;
 }

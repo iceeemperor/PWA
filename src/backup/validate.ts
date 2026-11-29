@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isStorableText, isCalendarDate, isCreatedAt, isNonBlank } from '../data/validate-fields';
 import { validateEventFields } from '../data/validate-event-fields';
+import { validateNoteFields } from '../data/validate-note-fields';
 import { validateOverrideFields } from '../data/validate-override-fields';
 import { isUuid } from '../domain/ids';
 import {
@@ -10,6 +11,7 @@ import {
   type BackupFile,
   type BackupTableKey,
   type EventFields,
+  type NoteFields,
   type OverrideFields,
 } from '../domain/types';
 
@@ -24,7 +26,7 @@ export const MAX_VALIDATION_ERRORS = 20;
  */
 export const REFERENCES: Record<string, Record<string, string>> = { event_overrides: { event_id: 'events' } };
 
-const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'events', 'event_overrides'];
+const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'notes', 'events', 'event_overrides'];
 
 const datetime = z.iso.datetime({ offset: true });
 
@@ -74,6 +76,29 @@ const eventSchema = z
     }
   });
 
+// A note row: the common fields, then every NoteFields key, through the Repo's validator.
+const NOTE_KEYS = ['kind', 'title', 'body', 'checklist', 'color', 'pinned', 'labels', 'archived', 'origin', 'encrypted', 'crypto'] as const satisfies readonly (keyof NoteFields)[];
+const noteSchema = z
+  .strictObject({
+    id: z.string().refine(isUuid, 'must be a UUID'),
+    created_at: datetime.refine(isCreatedAt, 'must lie between the years 2000 and 9999'),
+    updated_at: datetime,
+    deleted_at: datetime.nullable(),
+    ...(Object.fromEntries(NOTE_KEYS.map((k) => [k, z.unknown()])) as Record<(typeof NOTE_KEYS)[number], z.ZodUnknown>),
+  })
+  .superRefine((row, ctx) => {
+    const missing = NOTE_KEYS.filter((k) => !Object.hasOwn(row, k));
+    if (missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `missing field(s) ${missing.join(', ')}` });
+      return;
+    }
+    try {
+      validateNoteFields(row as unknown as NoteFields);
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', message: e instanceof Error ? e.message : 'is not a valid note' });
+    }
+  });
+
 // An override row: the common fields, then every OverrideFields key, through the Repo's validator.
 const OVERRIDE_KEYS = ['event_id', 'occurrence_date', 'done', 'cancelled', 'title', 'starts_at', 'ends_at', 'note'] as const satisfies readonly (keyof OverrideFields)[];
 const overrideSchema = z
@@ -97,7 +122,7 @@ const overrideSchema = z
     }
   });
 
-const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, events: eventSchema, event_overrides: overrideSchema };
+const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, notes: noteSchema, events: eventSchema, event_overrides: overrideSchema };
 
 /** Key names come from the file: long ones are cut so an error message stays readable. */
 const MAX_KEY_IN_MESSAGE = 40;
