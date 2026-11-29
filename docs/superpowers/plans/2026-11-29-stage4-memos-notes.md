@@ -418,4 +418,5 @@ it('the import result shows 同一次已有较新的记录 for occurrence_taken'
   8. 标签：给两篇笔记加标签，点标签只列出那几篇；归档后默认看不到，「显示归档」能看到。
   9. 删除备忘和笔记进回收站，恢复后回来。
   10. 导出 Markdown 压缩包，里面有笔记的 `.md` 和 `memos.md`；导出完整备份再导入，全部「跳过」。
+  11. 手机断网，给一篇笔记加一个标签，等两秒再改正文；电脑同时改同一篇的正文并同步；手机联网同步 → 出现冲突副本，两边的正文都在。
 - [ ] **Step 2: 提交**：`git add docs/superpowers/plans/verification.md && git commit -m "docs: stage 4 verification results"`
