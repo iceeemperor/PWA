@@ -66,8 +66,10 @@ const RECENT_LIMIT = 30;
 
 /**
  * The 30 latest entries (date and first line). The list is read whole only when it may have changed:
- * - a local journal write (Repo.onChange with 'journal'; other tables are ignored): while this page shows, its editor
- *   is the only writer, so only the shown day's entry is looked at (the chain's 20 gets). The same entry with the same
+ * - a local journal write (Repo.onChange with 'journal'; other tables are ignored): while this page shows, its editors
+ *   are the only writers, so only the shown day's entry is looked at (the chain's 20 gets), plus each day left since
+ *   the last such check: the editor of a day being left saves as it goes away, after the page shows the next day.
+ *   The same entry with the same
  *   first line (an autosave mid-paragraph) changes nothing; a new first line is patched into its row; the day's entry
  *   appearing, going or changing id reads the list again, unless the day is older than every row of a full list;
  * - a sync run (engine events once it is not syncing): pulls can change any day, so the list is read again, at most
@@ -89,7 +91,12 @@ function RecentJournal({
   const [rows, setRows] = useState<JournalSummary[] | null>(null);
   const rowsRef = useRef<JournalSummary[] | null>(null);
   const currentRef = useRef(current);
-  currentRef.current = current;
+  // Days left whose editor's last save may still land; each is checked once, at the next journal write.
+  const left = useRef(new Set<string>());
+  if (currentRef.current !== current) {
+    left.current.add(currentRef.current);
+    currentRef.current = current;
+  }
 
   useEffect(() => {
     let live = true;
@@ -120,32 +127,42 @@ function RecentJournal({
         running = false;
       }
     };
-    const checkDay = async () => {
-      const date = currentRef.current;
+    const checkDays = async () => {
+      const dates = [currentRef.current, ...left.current].filter((d, k, all) => all.indexOf(d) === k);
+      left.current.clear();
+      let found: (JournalRecord | null)[];
       if (userId === null) return void reload();
-      let found: JournalRecord | null;
       try {
-        found = await findJournalEntry(repo, await journalChain(userId, date), date);
+        found = await Promise.all(dates.map(async (d) => findJournalEntry(repo, await journalChain(userId, d), d)));
       } catch (e) {
         console.error('Could not read the journal entry', e);
         return;
       }
-      const list = rowsRef.current;
+      let list: JournalSummary[] | null = rowsRef.current;
       if (!live) return;
       // Not read yet (or being read): that read sees this write too, or the next one does.
       if (list === null || running) return void reload();
-      const shown = list.find((r) => r.date === date);
-      if (found === null) {
-        if (shown !== undefined) void reload();
-        return;
+      let patched = false;
+      for (let k = 0; k < dates.length; k++) {
+        const date = dates[k];
+        const entry = found[k];
+        const shown: JournalSummary | undefined = list.find((r) => r.date === date);
+        if (entry === null) {
+          if (shown !== undefined) return void reload();
+          continue;
+        }
+        if (shown !== undefined && shown.id === entry.id) {
+          const line = journalLine(entry.body);
+          if (line !== shown.line) {
+            list = list.map((r) => (r === shown ? { ...r, line } : r));
+            patched = true;
+          }
+          continue;
+        }
+        if (shown === undefined && list.length >= RECENT_LIMIT && entry.date < list[list.length - 1].date) continue;
+        return void reload();
       }
-      if (shown !== undefined && shown.id === found.id) {
-        const line = journalLine(found.body);
-        if (line !== shown.line) put(list.map((r) => (r === shown ? { ...r, line } : r)));
-        return;
-      }
-      if (shown === undefined && list.length >= RECENT_LIMIT && found.date < list[list.length - 1].date) return;
-      void reload();
+      if (patched) put(list);
     };
     const onSync = (st: SyncStatus) => {
       if (st.state === 'syncing' || timer !== undefined) return;
@@ -157,7 +174,7 @@ function RecentJournal({
     void reload();
     const offRepo = repo.onChange((t) => {
       // Another table's write (or the queue's alone) cannot change the list; an unknown table might.
-      if (t === 'journal' || t === undefined) void checkDay();
+      if (t === 'journal' || t === undefined) void checkDays();
     });
     const offEngine = engine.subscribe(onSync);
     return () => {

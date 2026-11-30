@@ -137,8 +137,10 @@ describe('the recent list reads the journal only when the list may have changed'
     await act(async () => {
       await s.repo.create('todos', { title: '买菜' });
       await s.repo.create('notes', { kind: 'memo', body: '备忘' });
+      // A marker: a journal write after them, whose new first line is patched in without a read.
+      await writeJournal(s.repo, U, '2026-11-30', '标记\n正文');
     });
-    await act(() => new Promise((r) => setTimeout(r, 30)));
+    await waitFor(() => expect(screen.getByRole('button', { name: /2026-11-30标记/ })).toBeInTheDocument());
     expect(journalReads(list)).toBe(1);
   });
 
@@ -150,8 +152,7 @@ describe('the recent list reads the journal only when the list may have changed'
     fireEvent.change(b, { target: { value: '第一行\n正文，又写了一些' } });
     hide();
     await waitFor(async () => expect((await s.repo.get('journal', await journalId(U, '2026-11-30')))?.body).toBe('第一行\n正文，又写了一些'));
-    await act(() => new Promise((r) => setTimeout(r, 30)));
-    expect(journalReads(list)).toBe(1);
+    // The next save is the marker: once its new first line shows, the earlier save has been handled too, without a read.
     fireEvent.change(b, { target: { value: '换了标题\n正文' } });
     hide();
     await waitFor(() => expect(within(recent).getAllByRole('button')[0]).toHaveTextContent('2026-11-30换了标题'));
@@ -177,9 +178,35 @@ describe('the recent list reads the journal only when the list may have changed'
     await act(() => vi.advanceTimersByTimeAsync(RECENT_RELOAD_MS - 1));
     expect(journalReads(list)).toBe(1);
     await act(() => vi.advanceTimersByTimeAsync(1));
-    vi.useRealTimers();
-    await waitFor(() => expect(journalReads(list)).toBe(2));
-    await act(() => new Promise((r) => setTimeout(r, 30)));
-    expect(journalReads(list)).toBe(2);
+    // vi.waitFor moves the fake clock itself, so nothing here waits on real time.
+    await vi.waitFor(() => expect(journalReads(list)).toBe(2));
+    // The burst gave one read; the next burst gives one more.
+    await act(async () => {
+      await s.engine.sync();
+      await s.engine.sync();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(RECENT_RELOAD_MS));
+    await vi.waitFor(() => expect(journalReads(list)).toBe(3));
+  });
+
+  it('a new entry typed on a day being left reaches the list without a sync', async () => {
+    const list = vi.spyOn(s.repo, 'list');
+    render(<Harness start="2026-11-30" />);
+    expect(await screen.findByText('还没有日记')).toBeInTheDocument();
+    fireEvent.change(await box(), { target: { value: '离开前写的\n第二行' } });
+    // Before the 0.8 s autosave: the editor of 11-30 saves as it goes away, after the page shows 11-29.
+    await userEvent.click(screen.getByRole('button', { name: '前一天' }));
+    const recent = await screen.findByRole('list', { name: '最近的日记' });
+    await waitFor(() => expect(within(recent).getByRole('button')).toHaveTextContent('2026-11-30离开前写的'));
+    expect(list).toHaveBeenCalledWith('journal');
+  });
+
+  it('a new first line typed on a day being left is patched into its row without a sync', async () => {
+    const { list, recent } = await openWithEntry();
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    fireEvent.change(await box(), { target: { value: '离开前改的\n正文' } });
+    await userEvent.click(screen.getByRole('button', { name: '前一天' }));
+    await waitFor(() => expect(within(recent).getAllByRole('button')[0]).toHaveTextContent('2026-11-30离开前改的'));
+    expect(journalReads(list)).toBe(1);
   });
 });
