@@ -172,3 +172,90 @@ describe('journal: same-day merge', () => {
       .toMatchObject({ status: 'invalid', merged: false });
   });
 });
+
+// Fix wave: the day lock. PGlite is one connection, so a real race cannot be run here; these tests check that a
+// restore and an import hold the same per-day advisory lock the insert path takes (key uid:journal:date), inside the
+// caller's transaction, and that the results are unchanged. The order is day lock, then row lock (see the migration).
+describe('journal: the day lock', () => {
+  /** Whether this backend holds the transaction-level advisory lock of A's day `date`. */
+  async function dayLockHeld(q: { query: TestDb['pg']['query'] }, date: string): Promise<boolean> {
+    const r = await q.query<{ n: number }>(
+      `select count(*)::int as n
+         from pg_locks l, (select hashtextextended($1 || ':journal:' || $2, 0) as k) h
+        where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.objsubid = 1 and l.granted
+          and l.classid::text::bigint = ((h.k >> 32) & 4294967295) and l.objid::text::bigint = (h.k & 4294967295)`,
+      [A, date]);
+    return r.rows[0].n === 1;
+  }
+  const opOf = (o: Row) => JSON.stringify({ op_id: randomUUID(), base_rev: null, fields: {}, tz: 'Asia/Shanghai', ...o });
+
+  it('an insert takes the day lock (the key the others must match)', async () => {
+    await t.asUser(A);
+    const held = await t.pg.transaction(async (tx) => {
+      await tx.query('select push_change($1, $2::jsonb)', ['journal', opOf({ kind: 'insert', id: J1, fields: { date: '2026-11-30', body: 'a' } })]);
+      return dayLockHeld(tx, '2026-11-30');
+    });
+    expect(held).toBe(true);
+  });
+
+  it('a restore takes the day lock of the entry\'s date, and still works', async () => {
+    const a = await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: '旧的' } });
+    const d = await push('journal', { kind: 'delete', id: J1, base_rev: a.rev });
+    await t.asUser(A);
+    const [held, other, r] = await t.pg.transaction(async (tx) => {
+      const res = (await tx.query<{ r: Row }>('select push_change($1, $2::jsonb) as r',
+        ['journal', opOf({ kind: 'restore', id: J1, base_rev: d.rev })])).rows[0].r;
+      return [await dayLockHeld(tx, '2026-11-30'), await dayLockHeld(tx, '2026-12-01'), res] as const;
+    });
+    expect(held).toBe(true);
+    expect(other).toBe(false);
+    expect(r).toMatchObject({ status: 'applied', record: { id: J1, deleted_at: null } });
+  });
+
+  it('a delete or update takes no day lock', async () => {
+    const a = await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: 'a' } });
+    await t.asUser(A);
+    const held = await t.pg.transaction(async (tx) => {
+      await tx.query('select push_change($1, $2::jsonb)', ['journal', opOf({ kind: 'update', id: J1, base_rev: a.rev, fields: { body: 'b' } })]);
+      return dayLockHeld(tx, '2026-11-30');
+    });
+    expect(held).toBe(false);
+  });
+
+  it('import_backup takes the day lock of each journal row that would be live, and the result is unchanged', async () => {
+    await t.asUser(A);
+    const payload = { tables: { journal: [
+      { id: J1, date: '2026-11-30', body: 'x', deleted_at: null },
+      { id: J2, date: '2026-12-02', body: 'y', deleted_at: '2026-11-30T01:00:00Z' },
+    ] } };
+    const [held30, held02, r] = await t.pg.transaction(async (tx) => {
+      const res = (await tx.query<{ r: Row }>('select import_backup($1::jsonb, false) as r', [JSON.stringify(payload)])).rows[0].r;
+      return [await dayLockHeld(tx, '2026-11-30'), await dayLockHeld(tx, '2026-12-02'), res] as const;
+    });
+    expect(held30).toBe(true);
+    expect(held02).toBe(false); // a trashed row never collides
+    expect(r).toEqual({ added: 2, restored: 0, skipped: {} });
+  });
+});
+
+describe('journal: a merging insert refuses encryption', () => {
+  it.each([
+    ['encrypted true', { encrypted: true }],
+    ['crypto set', { crypto: { v: 1 } }],
+  ])('%s is invalid (as the CHECK makes a plain insert) and changes nothing', async (_, extra) => {
+    // Without a live entry the CHECK refuses it.
+    const plain = await push('journal', { kind: 'insert', id: J2, fields: { date: '2026-12-01', body: 'b', ...extra } });
+    expect(plain).toMatchObject({ status: 'invalid', merged: false });
+    await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: '已有' } });
+    const before = await journalRow(J1);
+    const r = await push('journal', { kind: 'insert', id: J2, fields: { date: '2026-11-30', body: '新的', ...extra } });
+    expect(r).toEqual({ status: 'invalid', conflict: false, rev: null, record: null, copies: 0, merged: false, message: plain.message });
+    expect(await journalRow(J1)).toEqual(before);
+  });
+
+  it('encrypted false and crypto null still merge', async () => {
+    await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: '已有' } });
+    const r = await push('journal', { kind: 'insert', id: J2, fields: { date: '2026-11-30', body: '新的', encrypted: false, crypto: null } });
+    expect(r).toMatchObject({ status: 'applied', merged: true, record: { id: J1, body: '已有' + SEP + '新的' } });
+  });
+});

@@ -180,6 +180,9 @@ revoke execute on function conflict_copy(uuid, text, uuid, jsonb, text) from pub
 --     are serialized by an advisory lock, taken before the row lock, so two new ids for a free day never race into the
 --     unique index and two inserts of one day never deadlock;
 --   * restoring an entry whose day has another live entry is invalid, 'date already has a journal entry' (decision 8);
+--     a restore takes the same day lock first, so it never races an insert of that day into the unique index;
+--   * a merging insert that carries encrypted (not false) or crypto (not null) is invalid, as the CHECK makes a plain
+--     insert;
 --   * every result, the early invalid ones too, has merged (false unless an insert was merged).
 create or replace function push_change(p_table text, p_op jsonb) returns jsonb
 language plpgsql
@@ -208,6 +211,7 @@ declare
   v_merged   boolean := false;
   v_live     jsonb;
   v_body     text;
+  v_date     text;
 begin
   if v_uid is null then
     raise exception 'not_authenticated' using errcode = '28000';
@@ -254,6 +258,16 @@ begin
     if p_table = 'journal' and v_kind = 'insert' and jsonb_typeof(v_fields -> 'date') = 'string' then
       perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':journal:' || (v_fields ->> 'date'), 0));
     end if;
+    -- A journal restore takes the same day lock, for the entry's date read without a row lock (the row lock comes
+    -- next, so the order stays day lock, then row). Otherwise an insert for that day could see no live entry while
+    -- the restore is uncommitted, and both would race into the unique index. The date check below runs again under
+    -- both locks. Clients never change an entry's date; if one did meanwhile, the unique index still refuses (invalid).
+    if p_table = 'journal' and v_kind = 'restore' then
+      select j.date into v_date from public.journal j where j.id = v_id and j.user_id = v_uid;
+      if v_date is not null then
+        perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':journal:' || v_date, 0));
+      end if;
+    end if;
 
     execute format('select to_jsonb(t) from public.%I t where t.id = $1 and t.user_id = $2 for update', p_table)
       into v_row using v_id, v_uid;
@@ -279,6 +293,14 @@ begin
         if v_problem is not null then
           return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
                                     'merged', false, 'message', v_problem);
+        end if;
+        -- Only the body is merged, but an encrypted entry is refused here as journal_not_encrypted refuses a plain
+        -- insert, with the same message, instead of being merged as plain text.
+        if (v_fields ? 'encrypted' and v_fields -> 'encrypted' is distinct from 'false'::jsonb)
+           or (v_fields ? 'crypto' and v_fields -> 'crypto' is distinct from 'null'::jsonb) then
+          return jsonb_build_object('status', 'invalid', 'conflict', false, 'rev', null, 'record', null, 'copies', 0,
+                                    'merged', false, 'message',
+                                    'new row for relation "journal" violates check constraint "journal_not_encrypted"');
         end if;
         v_merged := true;
         v_new := v_live;
@@ -411,7 +433,9 @@ grant execute on function push_change(text, jsonb) to authenticated;
 -- after the import (no deleted_at in the file), added or restored, is skipped and counted as skipped.date_taken when
 -- this user already has another live entry (another id) on its date: the cloud's, or one this file added earlier, so
 -- the second of two live rows for a day in one file is skipped too. Those dates are returned as taken_dates (sorted,
--- each once; the key is absent when no day was taken). A trashed row never collides. Everything else is unchanged.
+-- each once; the key is absent when no day was taken). A trashed row never collides. A row that would be live takes
+-- push_change's day lock first, so an insert or restore of that day elsewhere cannot race it into the unique index.
+-- Everything else is unchanged.
 create or replace function import_backup(p_payload jsonb, p_restore_purged boolean) returns jsonb
 language plpgsql
 security definer
@@ -506,6 +530,13 @@ begin
               v_id, v_event_id using errcode = '23503';
           end if;
         end if;
+      end if;
+
+      -- A journal row that would be live takes the day lock push_change's insert and restore take (same key), before
+      -- the check below and before any row lock, so the order stays day lock, then row: an insert or restore of that
+      -- day in another transaction waits for this import, or this import waits for it, and the check sees the result.
+      if v_table = 'journal' and (v_rec ->> 'deleted_at') is null and jsonb_typeof(v_rec -> 'date') = 'string' then
+        perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':journal:' || (v_rec ->> 'date'), 0));
       end if;
 
       v_owner := null;
