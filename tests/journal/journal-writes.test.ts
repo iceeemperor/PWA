@@ -68,6 +68,19 @@ describe('writeJournal', () => {
     expect((await queue()).map((o) => [o.kind, o.id])).toEqual([['insert', rec.id]]);
   });
 
+  it('updates a live entry after a free id (a merge settled onto a later id) instead of creating before it', async () => {
+    const id1 = await journalId(U, DAY, 1);
+    const at = '2026-11-29T00:00:00.000Z';
+    await d.db.raw.put('journal', {
+      id: id1, user_id: U, date: DAY, body: 'merged', encrypted: false, crypto: null,
+      created_at: at, updated_at: at, rev: 4, deleted_at: null, purged_at: null,
+    });
+    const rec = await writeJournal(repo, U, DAY, 'merged!', { baseRev: 4 });
+    expect(rec).toMatchObject({ id: id1, body: 'merged!' });
+    expect(await repo.get('journal', await journalId(U, DAY, 0))).toBeUndefined();
+    expect((await queue()).map((o) => [o.kind, o.id, o.base_rev])).toEqual([['update', id1, 4]]);
+  });
+
   it('gives up after 20 dead ids', async () => {
     for (let n = 0; n < 20; n++) await putDead(await journalId(U, DAY, n), n % 2 === 0 ? 'purged' : 'trashed');
     await expect(writeJournal(repo, U, DAY, 'x')).rejects.toThrow('这一天的日记已被删除太多次');

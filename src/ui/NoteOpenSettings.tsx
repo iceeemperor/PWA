@@ -8,7 +8,7 @@ const CHOICES: { value: NoteOpenMode; label: string }[] = [
   { value: 'edit', label: '总是先编辑' },
 ];
 
-/** 设置 → 笔记: how a note opens on this device (an empty note always opens for editing). */
+/** 设置 → 笔记: how a note or a journal day opens on this device (an empty one always opens for editing). */
 export function NoteOpenSettings({ db }: { db: Pick<LocalDb, 'getMeta' | 'setMeta'> }) {
   const [mode, setMode] = useState<NoteOpenMode>('auto');
   const [failed, setFailed] = useState(false);
@@ -40,7 +40,7 @@ export function NoteOpenSettings({ db }: { db: Pick<LocalDb, 'getMeta' | 'setMet
     <div className="card">
       <h3>笔记</h3>
       <label className="field">
-        打开笔记时
+        打开笔记和日记时
         <select value={mode} onChange={(e) => choose(e.target.value)}>
           {CHOICES.map((c) => (
             <option key={c.value} value={c.value}>
@@ -49,7 +49,7 @@ export function NoteOpenSettings({ db }: { db: Pick<LocalDb, 'getMeta' | 'setMet
           ))}
         </select>
       </label>
-      <p className="muted">只对这台设备有效。空白的笔记总是直接编辑。</p>
+      <p className="muted">只对这台设备有效。空白的笔记和日记总是直接编辑。</p>
       {failed && <p role="alert">没能保存这个选择</p>}
     </div>
   );

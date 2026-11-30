@@ -18,9 +18,11 @@ const isLive = (r: JournalRecord | undefined): r is JournalRecord => r !== undef
 
 /**
  * Saves the body of the day's entry: updates the live entry (only `body`, with `baseRev`), or creates it under the
- * first free id of the day's chain (findJournalSlot's rule). Repo.get hides a purged tombstone, so such an id looks
- * free and create throws RecordExistsError: the next id is tried then, the way setOccurrence does, up to the same
- * limit of 20 ids.
+ * first free id of the day's chain (findJournalSlot's rule). The live entry is looked for along the whole chain first:
+ * a merge settled onto a later id removes the pushed row here (plan decision 4), leaving a free id before the live
+ * entry, and creating there would push the whole body to be merged again. Repo.get hides a purged tombstone, so such
+ * an id looks free and create throws RecordExistsError: the next id is tried then, the way setOccurrence does, up to
+ * the same limit of 20 ids.
  */
 export async function writeJournal(
   repo: Repo,
@@ -29,13 +31,14 @@ export async function writeJournal(
   body: string,
   o?: { baseRev?: number },
 ): Promise<JournalRecord> {
+  const ids: string[] = [];
   for (let n = 0; n < MAX_JOURNAL_IDS; n++) {
     const id = await journalId(userId, date, n);
-    const existing = await repo.get('journal', id);
-    if (existing !== undefined) {
-      if (!isLive(existing)) continue;
-      return repo.update('journal', id, { body }, o);
-    }
+    ids.push(id);
+    if (isLive(await repo.get('journal', id))) return repo.update('journal', id, { body }, o);
+  }
+  for (const id of ids) {
+    if ((await repo.get('journal', id)) !== undefined) continue;
     try {
       return await repo.create('journal', { date, body }, { id });
     } catch (e) {

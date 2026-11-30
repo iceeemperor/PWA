@@ -252,11 +252,11 @@ describe('Shell: calendar navigation (Task 8)', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('the navigation has 待办, 日历, 备忘, 笔记 and 设置; the calendar mark on an upcoming item opens that day', async () => {
+  it('the navigation has 待办, 日历, 日记, 备忘, 笔记 and 设置; the calendar mark on an upcoming item opens that day', async () => {
     await repo.create('events', { title: '体检', starts_at: '2026-11-24', important: true });
     renderShell();
     const nav = screen.getByRole('navigation', { name: '主导航' });
-    expect(Array.from(nav.querySelectorAll('.nav-item')).map((b) => b.textContent)).toEqual(['待办', '日历', '备忘', '笔记', '设置']);
+    expect(Array.from(nav.querySelectorAll('.nav-item')).map((b) => b.textContent)).toEqual(['待办', '日历', '日记', '备忘', '笔记', '设置']);
     await userEvent.click(await screen.findByRole('button', { name: /日历：打开/ }));
     expect(await screen.findByRole('heading', { name: '11月24日' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新建事项' })).toBeInTheDocument();

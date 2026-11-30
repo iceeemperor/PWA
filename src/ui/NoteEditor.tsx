@@ -6,7 +6,7 @@ import { renderMarkdown, toggleTask } from '../notes/markdown';
 import { initialMode, type NoteOpenMode } from '../notes/open-mode';
 import type { SyncEngine } from '../sync/engine';
 import { NoteActions } from './NoteActions';
-import { useAutosave } from './useAutosave';
+import { AUTOSAVE_STATE_TEXT, useAutosave } from './useAutosave';
 import { WriteError, writeErrorMessage } from './write-error';
 
 export const REMOTE_CHANGE_NOTICE = '这篇笔记在另一台设备上改过，保存后那边的版本会存成冲突副本';
@@ -56,8 +56,6 @@ function labelsValid(labels: string[]): boolean {
     return false;
   }
 }
-
-const STATE_TEXT = { idle: '', saving: '保存中…', saved: '已保存', failed: '保存失败' } as const;
 
 const isGoneError = (e: unknown) => e instanceof TrashedRecordError || e instanceof PurgedRecordError || e instanceof RecordNotFoundError;
 
@@ -440,7 +438,7 @@ export function NoteEditor({ repo, engine, noteId, onClose, onCreated, openMode 
         </p>
       )}
       <p className="note-save-state muted" aria-live="polite">
-        {STATE_TEXT[state]}
+        {AUTOSAVE_STATE_TEXT[state]}
       </p>
       {error && error !== '保存失败' && <WriteError error={error} />}
       {menu && record && <NoteActions note={record} repo={repo} onClose={() => setMenu(false)} />}

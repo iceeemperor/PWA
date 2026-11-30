@@ -38,7 +38,7 @@ it('readOpenMode: a missing, unknown or unreadable value is auto', async () => {
 it('shows the stored choice and saves a new one on this device', async () => {
   const db = fakeDb({ [OPEN_MODE_META_KEY]: 'preview' });
   render(<NoteOpenSettings db={db} />);
-  const select = screen.getByLabelText('打开笔记时');
+  const select = screen.getByLabelText('打开笔记和日记时');
   await waitFor(() => expect(select).toHaveValue('preview'));
   await userEvent.selectOptions(select, '总是先编辑');
   expect(select).toHaveValue('edit');
@@ -50,7 +50,7 @@ it('a failed save says so', async () => {
   db.setMeta.mockRejectedValueOnce(new Error('full'));
   const err = vi.spyOn(console, 'error').mockImplementation(() => {});
   render(<NoteOpenSettings db={db} />);
-  await userEvent.selectOptions(screen.getByLabelText('打开笔记时'), '总是先预览');
+  await userEvent.selectOptions(screen.getByLabelText('打开笔记和日记时'), '总是先预览');
   expect(await screen.findByRole('alert')).toHaveTextContent('没能保存这个选择');
   err.mockRestore();
 });

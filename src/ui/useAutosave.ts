@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type DependencyList } from 'r
 
 export type AutosaveState = 'idle' | 'saving' | 'saved' | 'failed';
 
+/** What an editor shows under the text for each state. */
+export const AUTOSAVE_STATE_TEXT: Record<AutosaveState, string> = { idle: '', saving: '保存中…', saved: '已保存', failed: '保存失败' };
+
 /**
  * Calls `save` `delayMs` after the last change of `deps` (not on mount), and at once on `flush()`, when the page goes
  * hidden (visibilitychange), on pagehide and on unmount. Saves run one at a time, in order: a flush during a save runs

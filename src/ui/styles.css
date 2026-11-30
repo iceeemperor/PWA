@@ -176,6 +176,9 @@ button:focus-visible {
 
 .nav-item {
   flex: 1;
+  /* Six items share a 360px bar. */
+  min-width: 0;
+  padding: 0 2px;
   border: none;
   border-radius: 0;
   background: none;
@@ -1680,4 +1683,85 @@ button.restore {
 
 .note-preview input[data-task]:focus-visible {
   outline: 3px solid var(--brand);
+}
+
+/* Journal page: date bar, the day's editor (the note editor's look), the recent entries. */
+.journal-page button {
+  min-height: 44px;
+}
+
+.journal-date-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.journal-date-bar input[type='date'] {
+  min-height: 44px;
+  font-size: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--card);
+}
+
+.journal-title {
+  margin: 12px 0 4px;
+  font-size: 18px;
+}
+
+.journal-editor-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.journal-editor-bar .note-save-state {
+  flex: 1;
+}
+
+.journal-editor-bar .note-more {
+  min-width: 44px;
+  padding: 0 8px;
+  font-size: 20px;
+}
+
+.journal-recent h3 {
+  margin: 20px 0 8px;
+  font-size: 16px;
+}
+
+.journal-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.journal-recent-row {
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+  background: var(--card);
+}
+
+.journal-recent-row[aria-current='true'] {
+  border-color: var(--brand);
+}
+
+.journal-recent-date {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-recent-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
