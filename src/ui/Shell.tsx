@@ -47,8 +47,22 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const [tab, setTab] = useState<Tab>('todos');
   const [day, setDay] = useState(deviceToday);
   // The journal page's day: today when the app opens, then wherever the user (or the calendar) moved it. Never moved
-  // by the clock, so an entry opened at 23:59 keeps its day past midnight.
-  const [journalDate, setJournalDate] = useState(deviceToday);
+  // by the clock while the page is open, so an entry opened at 23:59 keeps its day past midnight. `setOn` is the day it
+  // was set on: when 日记 is opened from the navigation and the date was "today" then, it becomes today again (a PWA
+  // resumed the next morning would otherwise open yesterday).
+  const [journal, setJournal] = useState(() => {
+    const today = deviceToday();
+    return { date: today, setOn: today };
+  });
+  const journalDate = journal.date;
+  const setJournalDate = (date: string) => setJournal({ date, setOn: deviceToday() });
+  function openTab(next: Tab) {
+    if (next === 'journal' && tab !== 'journal' && journal.date === journal.setOn) {
+      const today = deviceToday();
+      if (today !== journal.date) setJournal({ date: today, setOn: today });
+    }
+    setTab(next);
+  }
   // What the event editor shows: a new event's day, an event, or one occurrence of a repeating event.
   const [editing, setEditing] = useState<{ initial: EventRecord | { date: string }; occurrence?: Occurrence } | null>(null);
   // The note the notes page shows: an id, 'new' for a blank one, or none. Set before switching to the 笔记 tab.
@@ -95,7 +109,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
             type="button"
             className="nav-item"
             aria-current={tab === n.tab ? 'page' : undefined}
-            onClick={() => setTab(n.tab)}
+            onClick={() => openTab(n.tab)}
           >
             {n.label}
           </button>

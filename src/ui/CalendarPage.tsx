@@ -53,10 +53,11 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
   const overrides = useLiveRecords(services.repo, services.engine, 'event_overrides');
   const journal = useLiveRecords(services.repo, services.engine, 'journal');
   const withJournal = useMemo(() => journalDays(journal), [journal]);
-  // Only the selected day's first line is read; the other bodies are never looked at.
-  const dayLine = useMemo(() => {
+  // Only the selected day's first line is read; the other bodies are never looked at. null: the day has no entry (an
+  // entry can have an empty first line, when its body is blank).
+  const dayLine = useMemo((): string | null => {
     const entry = journal.find((j) => j.date === day && j.deleted_at === null && j.purged_at === null);
-    return entry === undefined ? '' : journalLine(entry.body);
+    return entry === undefined ? null : journalLine(entry.body);
   }, [journal, day]);
   const tz = deviceZone();
   const today = localDateOf(new Date(), tz);
@@ -143,7 +144,7 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
         </button>
       </div>
       <button type="button" className="journal-link" onClick={() => onOpenJournal(day)}>
-        {dayLine === '' ? '写日记' : `日记：${dayLine}`}
+        {dayLine === null ? '写日记' : dayLine === '' ? '日记' : `日记：${dayLine}`}
       </button>
       {selected.length === 0 ? (
         <p className="muted empty">这一天没有事项</p>

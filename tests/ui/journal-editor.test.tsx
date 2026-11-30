@@ -342,3 +342,24 @@ it('a day whose 20 ids are all used up says so', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('这一天的日记已被删除太多次');
   expect(screen.getByLabelText('日记')).toHaveValue('写不进去');
 });
+
+it('a live entry of the day under an id outside the chain (an imported one) is shown, updated, and never duplicated', async () => {
+  const at = '2026-11-29T00:00:00.000Z';
+  const FOREIGN = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
+  await s.db.raw.put('journal', {
+    id: FOREIGN, user_id: U, date: DAY, body: '导入的', encrypted: false, crypto: null,
+    created_at: at, updated_at: at, rev: 5, deleted_at: null, purged_at: null,
+  });
+  open({ mode: 'edit' });
+  const b = await box();
+  await waitFor(() => expect(b).toHaveValue('导入的'));
+  fake();
+  fireEvent.change(b, { target: { value: '导入的，又写了' } });
+  await tick(800);
+  real();
+  await waitFor(() => expect(screen.getByText('已保存')).toBeInTheDocument());
+  expect(await live()).toMatchObject([{ id: FOREIGN, body: '导入的，又写了' }]);
+  const ops = (await s.db.raw.getAll('queue')) as { kind: string; id: string; base_rev: number | null }[];
+  expect(ops.map((o) => [o.kind, o.id, o.base_rev])).toEqual([['update', FOREIGN, 5]]);
+  expect(b).toHaveValue('导入的，又写了');
+});

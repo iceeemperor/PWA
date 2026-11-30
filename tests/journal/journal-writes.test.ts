@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Repo } from '../../src/data/repo';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RecordNotFoundError, type Repo } from '../../src/data/repo';
 import type { JournalRecord, QueuedOp } from '../../src/domain/types';
-import { journalId } from '../../src/journal/journal-id';
+import { journalChain, journalId } from '../../src/journal/journal-id';
+import { findJournalEntry } from '../../src/journal/journal-read';
 import { JOURNAL_CHAIN_FULL, JournalChainFullError, JournalDateTakenError, mergedPrefix, restoreJournal, writeJournal } from '../../src/journal/journal-writes';
 import type { CloudClient } from '../../src/sync/cloud';
 import { TEST_USER_A } from '../db/harness';
@@ -127,5 +128,88 @@ describe('mergedPrefix', () => {
   it('is null when the merged body does not end with the pushed body', () => {
     expect(mergedPrefix('A changed', 'B')).toBeNull();
     expect(mergedPrefix('AB', 'B')).toBeNull();
+  });
+});
+
+// Fix wave: a live entry whose id is not in this user's chain (an import keeps the file's ids, which may come from
+// another account) is still the day's entry.
+describe('a live entry outside the chain', () => {
+  const FOREIGN = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
+  async function putLive(id: string, o: { date?: string; body?: string; trashed?: boolean } = {}): Promise<void> {
+    const at = '2026-11-29T00:00:00.000Z';
+    await d.db.raw.put('journal', {
+      id, user_id: U, date: o.date ?? DAY, body: o.body ?? 'imported', encrypted: false, crypto: null,
+      created_at: at, updated_at: at, rev: 5, deleted_at: o.trashed === true ? at : null, purged_at: null,
+    });
+  }
+
+  it('findJournalEntry falls back to the day\'s live entry by date when the chain has none', async () => {
+    await putLive(FOREIGN);
+    await putLive('1f1f1f1f-0f0f-4f0f-8f0f-0f0f0f0f0f0f', { date: '2026-11-29', body: 'other day' });
+    await putLive('2f2f2f2f-0f0f-4f0f-8f0f-0f0f0f0f0f0f', { body: 'trashed', trashed: true });
+    expect(await findJournalEntry(repo, await journalChain(U, DAY), DAY)).toMatchObject({ id: FOREIGN, body: 'imported' });
+    expect(await findJournalEntry(repo, await journalChain(U, '2026-12-01'), '2026-12-01')).toBeNull();
+  });
+
+  it('findJournalEntry reads only the chain when it has the live entry', async () => {
+    const mine = await writeJournal(repo, U, DAY, 'mine');
+    const list = vi.spyOn(repo, 'list');
+    expect(await findJournalEntry(repo, await journalChain(U, DAY), DAY)).toMatchObject({ id: mine.id });
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('writeJournal updates it instead of creating a chain entry', async () => {
+    await putLive(FOREIGN);
+    const rec = await writeJournal(repo, U, DAY, 'imported, more', { baseRev: 5 });
+    expect(rec).toMatchObject({ id: FOREIGN, body: 'imported, more' });
+    expect(await repo.list('journal')).toHaveLength(1);
+    expect((await queue()).map((o) => [o.kind, o.id, o.base_rev])).toEqual([['update', FOREIGN, 5]]);
+  });
+});
+
+describe('writeJournal racing a settled merge', () => {
+  it('walks again when the live entry it read is gone before the update (RecordNotFoundError)', async () => {
+    const first = await writeJournal(repo, U, DAY, 'a');
+    const id1 = await journalId(U, DAY, 1);
+    const at = '2026-11-29T00:00:00.000Z';
+    const realUpdate = repo.update.bind(repo);
+    let raced = false;
+    // settleMerged lands between writeJournal's read and its update: the pushed row is deleted, the merged one is put.
+    vi.spyOn(repo, 'update').mockImplementation(async (t, id, changes, o) => {
+      if (!raced) {
+        raced = true;
+        await d.db.raw.delete('journal', first.id);
+        await d.db.raw.put('journal', {
+          id: id1, user_id: U, date: DAY, body: `x${SEP}a`, encrypted: false, crypto: null,
+          created_at: at, updated_at: at, rev: 7, deleted_at: null, purged_at: null,
+        });
+      }
+      return realUpdate(t, id, changes, o);
+    });
+    const rec = await writeJournal(repo, U, DAY, `x${SEP}ab`, { baseRev: 7 });
+    expect(rec).toMatchObject({ id: id1, body: `x${SEP}ab` });
+    expect((await repo.list('journal')).map((r) => r.id)).toEqual([id1]);
+  });
+
+  it('walks again when it was trashed meanwhile (TrashedRecordError) and creates the next entry', async () => {
+    const first = await writeJournal(repo, U, DAY, 'a');
+    const realUpdate = repo.update.bind(repo);
+    let raced = false;
+    vi.spyOn(repo, 'update').mockImplementation(async (t, id, changes, o) => {
+      if (!raced) {
+        raced = true;
+        await repo.remove('journal', first.id);
+      }
+      return realUpdate(t, id, changes, o);
+    });
+    const rec = await writeJournal(repo, U, DAY, 'ab', { baseRev: 0 });
+    expect(rec).toMatchObject({ id: await journalId(U, DAY, 1), body: 'ab' });
+  });
+
+  it('does not retry other errors, nor a second race', async () => {
+    await writeJournal(repo, U, DAY, 'a');
+    const update = vi.spyOn(repo, 'update').mockRejectedValue(new RecordNotFoundError());
+    await expect(writeJournal(repo, U, DAY, 'ab')).rejects.toBeInstanceOf(RecordNotFoundError);
+    expect(update).toHaveBeenCalledTimes(2);
   });
 });

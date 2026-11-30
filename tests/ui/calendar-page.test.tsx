@@ -238,6 +238,18 @@ it('the selected day shows 日记：<第一行> or 写日记, and tapping it ope
   expect(onOpenJournal).toHaveBeenLastCalledWith('2026-11-12');
 });
 
+it('a day whose entry has no first line to show says 日记, not 写日记', async () => {
+  await s.repo.create('journal', { date: '2026-11-10', body: '   \n\t' });
+  await s.repo.create('journal', { date: '2026-11-11', body: '---\n' });
+  const { rerender } = renderPage('2026-11-10');
+  await userEvent.click(await screen.findByRole('button', { name: '日记' }));
+  expect(onOpenJournal).toHaveBeenLastCalledWith('2026-11-10');
+  expect(screen.queryByRole('button', { name: '写日记' })).toBeNull();
+  rerender(page('2026-11-11'));
+  expect(await screen.findByRole('button', { name: /^日记/ })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '写日记' })).toBeNull();
+});
+
 it('rendering the month with 1000 journal entries, until the journal dot shows, takes under 100 ms', async () => {
   const body = '今天发生了很多事情，写下来留个记录。'.repeat(20); // a few hundred characters
   for (let i = 0; i < 1000; i++) {

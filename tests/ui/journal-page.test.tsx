@@ -5,11 +5,19 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import { journalId } from '../../src/journal/journal-id';
+import * as read from '../../src/journal/journal-read';
 import { writeJournal } from '../../src/journal/journal-writes';
 import { JournalPage, RECENT_RELOAD_MS } from '../../src/ui/JournalPage';
 import { Shell } from '../../src/ui/Shell';
 import { FAKE_USER_ID } from '../helpers/fake-auth';
 import { createTestServices } from '../helpers/ui-services';
+
+// recentJournal is counted: it is the list's read. Repo.list('journal') is not, since the editor and the page also read
+// the table to find a day's entry by date when its chain has none (an imported entry under another id).
+vi.mock('../../src/journal/journal-read', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/journal/journal-read')>();
+  return { ...real, recentJournal: vi.fn(real.recentJournal) };
+});
 
 const U = FAKE_USER_ID;
 let s: Services;
@@ -80,6 +88,30 @@ it('the editor keeps the date it was opened on, even after midnight', async () =
   expect(screen.getByLabelText('日期')).toHaveValue('2026-11-30');
 });
 
+it('opened from the nav the next day, 日记 shows the new today; a day the user picked is kept', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-30T22:00:00+08:00'));
+  render(<Shell services={s} />);
+  const nav = within(screen.getByRole('navigation', { name: '主导航' }));
+  await userEvent.click(nav.getByRole('button', { name: '日记' }));
+  expect(screen.getByLabelText('日期')).toHaveValue('2026-11-30');
+  await box();
+  await userEvent.click(nav.getByRole('button', { name: '待办' }));
+  // The PWA is resumed the next morning.
+  vi.setSystemTime(new Date('2026-12-01T08:00:00+08:00'));
+  await userEvent.click(nav.getByRole('button', { name: '日记' }));
+  expect(screen.getByLabelText('日期')).toHaveValue('2026-12-01');
+  await box();
+  // A day picked by hand stays, whatever the clock says.
+  await userEvent.click(screen.getByRole('button', { name: '前一天' }));
+  expect(screen.getByLabelText('日期')).toHaveValue('2026-11-30');
+  await userEvent.click(nav.getByRole('button', { name: '待办' }));
+  vi.setSystemTime(new Date('2026-12-02T08:00:00+08:00'));
+  await userEvent.click(nav.getByRole('button', { name: '日记' }));
+  expect(screen.getByLabelText('日期')).toHaveValue('2026-11-30');
+  await box();
+});
+
 it('the recent list shows the last 30 entries newest first with their first line, and opens one', async () => {
   // 32 days, one of them in the trash.
   for (let i = 1; i <= 32; i++) {
@@ -119,21 +151,21 @@ describe('the recent list reads the journal only when the list may have changed'
     document.dispatchEvent(new Event('visibilitychange'));
     vis.mockRestore();
   };
-  const journalReads = (list: { mock: { calls: unknown[][] } }) => list.mock.calls.filter((c) => c[0] === 'journal').length;
+  const journalReads = () => vi.mocked(read.recentJournal).mock.calls.length;
 
   async function openWithEntry() {
     await writeJournal(s.repo, U, '2026-11-29', '昨天');
     await writeJournal(s.repo, U, '2026-11-30', '第一行\n正文');
-    const list = vi.spyOn(s.repo, 'list');
+    vi.mocked(read.recentJournal).mockClear();
     render(<Harness start="2026-11-30" />);
     const recent = await screen.findByRole('list', { name: '最近的日记' });
     await waitFor(() => expect(within(recent).getAllByRole('button')).toHaveLength(2));
-    await waitFor(() => expect(journalReads(list)).toBe(1));
-    return { list, recent };
+    await waitFor(() => expect(journalReads()).toBe(1));
+    return { recent };
   }
 
   it('writes to other tables are ignored', async () => {
-    const { list } = await openWithEntry();
+    await openWithEntry();
     await act(async () => {
       await s.repo.create('todos', { title: '买菜' });
       await s.repo.create('notes', { kind: 'memo', body: '备忘' });
@@ -141,11 +173,11 @@ describe('the recent list reads the journal only when the list may have changed'
       await writeJournal(s.repo, U, '2026-11-30', '标记\n正文');
     });
     await waitFor(() => expect(screen.getByRole('button', { name: /2026-11-30标记/ })).toBeInTheDocument());
-    expect(journalReads(list)).toBe(1);
+    expect(journalReads()).toBe(1);
   });
 
   it('an own save keeping the first line reads nothing; a new first line is patched into its row without a read', async () => {
-    const { list, recent } = await openWithEntry();
+    const { recent } = await openWithEntry();
     // The day has text, so it opens in preview.
     await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const b = await screen.findByLabelText('日记');
@@ -156,19 +188,19 @@ describe('the recent list reads the journal only when the list may have changed'
     fireEvent.change(b, { target: { value: '换了标题\n正文' } });
     hide();
     await waitFor(() => expect(within(recent).getAllByRole('button')[0]).toHaveTextContent('2026-11-30换了标题'));
-    expect(journalReads(list)).toBe(1);
+    expect(journalReads()).toBe(1);
   });
 
   it('deleting the shown day reads the list again', async () => {
-    const { list, recent } = await openWithEntry();
+    const { recent } = await openWithEntry();
     await userEvent.click(await screen.findByRole('button', { name: '更多操作' }));
     await userEvent.click(await screen.findByRole('button', { name: '删除' }));
     await waitFor(() => expect(within(recent).getAllByRole('button')).toHaveLength(1));
-    expect(journalReads(list)).toBe(2);
+    expect(journalReads()).toBe(2);
   });
 
   it('sync runs read the list at most once every 2 s, after the wait', async () => {
-    const { list } = await openWithEntry();
+    await openWithEntry();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await act(async () => {
       await s.engine.sync();
@@ -176,21 +208,21 @@ describe('the recent list reads the journal only when the list may have changed'
       await s.engine.sync();
     });
     await act(() => vi.advanceTimersByTimeAsync(RECENT_RELOAD_MS - 1));
-    expect(journalReads(list)).toBe(1);
+    expect(journalReads()).toBe(1);
     await act(() => vi.advanceTimersByTimeAsync(1));
     // vi.waitFor moves the fake clock itself, so nothing here waits on real time.
-    await vi.waitFor(() => expect(journalReads(list)).toBe(2));
+    await vi.waitFor(() => expect(journalReads()).toBe(2));
     // The burst gave one read; the next burst gives one more.
     await act(async () => {
       await s.engine.sync();
       await s.engine.sync();
     });
     await act(() => vi.advanceTimersByTimeAsync(RECENT_RELOAD_MS));
-    await vi.waitFor(() => expect(journalReads(list)).toBe(3));
+    await vi.waitFor(() => expect(journalReads()).toBe(3));
   });
 
   it('a new entry typed on a day being left reaches the list without a sync', async () => {
-    const list = vi.spyOn(s.repo, 'list');
+    vi.mocked(read.recentJournal).mockClear();
     render(<Harness start="2026-11-30" />);
     expect(await screen.findByText('还没有日记')).toBeInTheDocument();
     fireEvent.change(await box(), { target: { value: '离开前写的\n第二行' } });
@@ -198,15 +230,15 @@ describe('the recent list reads the journal only when the list may have changed'
     await userEvent.click(screen.getByRole('button', { name: '前一天' }));
     const recent = await screen.findByRole('list', { name: '最近的日记' });
     await waitFor(() => expect(within(recent).getByRole('button')).toHaveTextContent('2026-11-30离开前写的'));
-    expect(list).toHaveBeenCalledWith('journal');
+    expect(journalReads()).toBeGreaterThan(0);
   });
 
   it('a new first line typed on a day being left is patched into its row without a sync', async () => {
-    const { list, recent } = await openWithEntry();
+    const { recent } = await openWithEntry();
     await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     fireEvent.change(await box(), { target: { value: '离开前改的\n正文' } });
     await userEvent.click(screen.getByRole('button', { name: '前一天' }));
     await waitFor(() => expect(within(recent).getAllByRole('button')[0]).toHaveTextContent('2026-11-30离开前改的'));
-    expect(journalReads(list)).toBe(1);
+    expect(journalReads()).toBe(1);
   });
 });
