@@ -41,6 +41,57 @@ describe('daysUntilPurge', () => {
   it('counts whole days', () => expect(daysUntilPurge('2026-11-13T04:00:01Z', new Date('2026-11-23T04:00:00Z'))).toBe(21));
 });
 
+describe('TrashSection journal', () => {
+  const writeText = vi.fn<(t: string) => Promise<void>>();
+  const NEW_ID = '33333333-3333-4333-8333-333333333333';
+  beforeEach(() => {
+    writeText.mockReset().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  });
+  async function trashedDay(date: string, body: string) {
+    const r = await services.repo.create('journal', { date, body });
+    await services.repo.remove('journal', r.id);
+    return r;
+  }
+
+  it('lists journal entries by date with their first line; 展开 shows the text and 复制 copies it', async () => {
+    await trashedDay('2026-11-10', '好天气\n# 第二行');
+    render(<TrashSection services={services} />);
+    expect(await screen.findByText('日记')).toBeTruthy();
+    expect(screen.getByTestId('trash-journal-title').textContent).toBe('2026-11-10 好天气');
+    expect(screen.queryByTestId('trash-journal-body')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '展开' }));
+    expect(screen.getByTestId('trash-journal-body').textContent).toBe('好天气\n# 第二行');
+    await userEvent.click(screen.getByRole('button', { name: '复制' }));
+    expect(writeText).toHaveBeenCalledWith('好天气\n# 第二行');
+    expect(await screen.findByText('已复制')).toBeTruthy();
+  });
+
+  it('复制 says so when the clipboard refuses', async () => {
+    await trashedDay('2026-11-10', 'x');
+    writeText.mockRejectedValue(new Error('no'));
+    render(<TrashSection services={services} />);
+    await userEvent.click(await screen.findByRole('button', { name: '复制' }));
+    expect(await screen.findByText('复制失败')).toBeTruthy();
+  });
+
+  it('恢复 is refused with the message when the day already has an entry, and works when it does not', async () => {
+    const old = await trashedDay('2026-11-10', '旧的');
+    await services.repo.create('journal', { date: '2026-11-10', body: '新的' }, { id: NEW_ID });
+    render(<TrashSection services={services} />);
+    await userEvent.click(await screen.findByRole('button', { name: '恢复' }));
+    const msg = '这一天已经有日记了，不能恢复。可以展开查看旧内容并复制';
+    expect(await screen.findByText(msg)).toBeInTheDocument();
+    expect((await services.repo.get('journal', old.id))!.deleted_at).not.toBeNull();
+    // The day is free again: the old entry comes back.
+    await services.repo.remove('journal', NEW_ID);
+    const buttons = await screen.findAllByRole('button', { name: '恢复' });
+    await userEvent.click(buttons.find((b) => b.closest('li')?.textContent?.includes('旧的'))!);
+    await waitFor(async () => expect((await services.repo.get('journal', old.id))!.deleted_at).toBeNull());
+    await waitFor(() => expect(screen.queryByText(msg)).toBeNull());
+  });
+});
+
 describe('TrashSection', () => {
   it('the trash lists 备忘 and 笔记 with their text, and restores them', async () => {
     await trash('notes', { kind: 'memo', body: '买牛奶\n第二行' }, '2026-11-20T04:00:00Z');

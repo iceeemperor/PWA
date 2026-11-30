@@ -3,6 +3,8 @@ import type { Services } from '../app/services';
 import { isRepeating, occurrences, type Occurrence } from '../calendar/expand';
 import { restoreOccurrence } from '../calendar/occurrence-writes';
 import { PurgedRecordError } from '../data/repo';
+import { journalLine } from '../journal/journal-read';
+import { JournalDateTakenError, restoreJournal } from '../journal/journal-writes';
 import { firstLine } from '../notes/markdown';
 import type { EventRecord, OverrideRecord, TableName } from '../domain/types';
 import { useLiveRecords } from './useLiveRecords';
@@ -68,9 +70,12 @@ export function TrashSection({ services }: { services: Services }) {
   const todos = useLiveRecords(repo, engine, 'todos', { trashed: true });
   const events = useLiveRecords(repo, engine, 'events', { trashed: true });
   const notes = useLiveRecords(repo, engine, 'notes', { trashed: true });
+  const journal = useLiveRecords(repo, engine, 'journal', { trashed: true });
   const liveEvents = useLiveRecords(repo, engine, 'events');
   const overrides = useLiveRecords(repo, engine, 'event_overrides');
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
   const now = new Date();
 
   const toRow = (r: { id: string; title: string; deleted_at: string | null }, goal: boolean): Row => ({
@@ -84,6 +89,7 @@ export function TrashSection({ services }: { services: Services }) {
   const noteTitle = (n: (typeof notes)[number]) => (n.kind === 'memo' ? firstLine(n.body) : n.title.trim() || firstLine(n.body));
   const memoRows = notes.filter((n) => n.kind === 'memo').map((n) => toRow({ ...n, title: noteTitle(n) }, false)).sort(byNewest);
   const noteRows = notes.filter((n) => n.kind === 'note').map((n) => toRow({ ...n, title: noteTitle(n) }, false)).sort(byNewest);
+  const journalRows = [...journal].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? -1 : 1));
   const occurrenceRows = cancelledOccurrences(liveEvents, overrides);
 
   async function restore(t: TableName, id: string) {
@@ -93,6 +99,25 @@ export function TrashSection({ services }: { services: Services }) {
     } catch (e) {
       console.error('Restore failed', e);
       setError(e instanceof PurgedRecordError ? '已被永久清除' : writeErrorMessage(e));
+    }
+  }
+
+  async function restoreDay(id: string) {
+    try {
+      await restoreJournal(repo, id);
+      setError(null);
+    } catch (e) {
+      console.error('Restore failed', e);
+      setError(e instanceof JournalDateTakenError ? e.message : e instanceof PurgedRecordError ? '已被永久清除' : writeErrorMessage(e));
+    }
+  }
+
+  async function copy(body: string) {
+    try {
+      await navigator.clipboard.writeText(body);
+      setCopied('已复制');
+    } catch {
+      setCopied('复制失败');
     }
   }
 
@@ -115,7 +140,12 @@ export function TrashSection({ services }: { services: Services }) {
           {error}
         </p>
       )}
-      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 && memoRows.length === 0 && noteRows.length === 0 ? (
+      {copied && (
+        <p className="muted" role="status">
+          {copied}
+        </p>
+      )}
+      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 && journalRows.length === 0 && memoRows.length === 0 && noteRows.length === 0 ? (
         <p className="muted">回收站是空的</p>
       ) : (
         <>
@@ -134,6 +164,39 @@ export function TrashSection({ services }: { services: Services }) {
           </TrashGroup>
           <TrashGroup label="备忘" t="notes" rows={memoRows} now={now} onRestore={restore} />
           <TrashGroup label="笔记" t="notes" rows={noteRows} now={now} onRestore={restore} />
+          {journalRows.length > 0 && (
+            <section>
+              <h4>日记</h4>
+              <ul className="trash-list">
+                {journalRows.map((r) => {
+                  const left = daysUntilPurge(r.deleted_at ?? '', now);
+                  const expanded = open === r.id;
+                  return (
+                    <li key={r.id}>
+                      <div className="trash-main">
+                        <span data-testid="trash-journal-title">{`${r.date} ${journalLine(r.body)}`.trim()}</span>
+                        <span className="muted">{left === 0 ? '即将清除' : `还剩 ${left} 天`}</span>
+                        {expanded && (
+                          <p className="trash-journal-body" data-testid="trash-journal-body">
+                            {r.body}
+                          </p>
+                        )}
+                      </div>
+                      <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : r.id)}>
+                        {expanded ? '收起' : '展开'}
+                      </button>
+                      <button type="button" onClick={() => void copy(r.body)}>
+                        复制
+                      </button>
+                      <button type="button" className="restore" onClick={() => void restoreDay(r.id)}>
+                        恢复
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
         </>
       )}
     </div>

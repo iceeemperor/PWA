@@ -940,6 +940,23 @@ textarea:focus-visible {
   background: var(--muted);
 }
 
+.event-dot.journal-dot {
+  border-radius: 1px;
+  background: var(--brand);
+  opacity: 0.55;
+}
+
+.journal-link {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 8px 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .event-dot.important {
   background: var(--brand);
 }
@@ -1764,4 +1781,11 @@ button.restore {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.trash-journal-body {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

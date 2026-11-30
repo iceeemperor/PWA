@@ -110,6 +110,19 @@ describe('Settings (brief)', () => {
     await waitFor(() => expect(buildMarkdownZip).toHaveBeenCalledWith(expect.anything(), 'journal'));
   });
 
+  it('the Markdown zip has journal/YYYY-MM-DD.md for live entries; 只导出日记 has only those', async () => {
+    await repo.create('journal', { date: '2026-11-03', body: '今天很好' });
+    const gone = await repo.create('journal', { date: '2026-11-04', body: '删了' });
+    await repo.remove('journal', gone.id);
+    await repo.create('notes', { kind: 'note', title: 'T', body: 'b' });
+    await choose('只导出日记');
+    await clickText('导出 Markdown');
+    await waitFor(() => expect(saveFile).toHaveBeenCalled());
+    const files = unzipSync(vi.mocked(buildMarkdownZip).mock.results[0].value as Uint8Array);
+    expect(Object.keys(files)).toEqual(['journal/2026-11-03.md']);
+    expect(strFromU8(files['journal/2026-11-03.md'])).toBe('今天很好');
+  });
+
   it('the restore-purged checkbox is unchecked by default', () => {
     expect(screen.getByLabelText('同时找回已被永久清除的记录')).not.toBeChecked();
   });

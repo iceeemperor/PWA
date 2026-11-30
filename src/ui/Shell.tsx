@@ -136,6 +136,10 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               onNewEvent={(date) => setEditing({ initial: { date } })}
               onOpenEvent={(e) => setEditing({ initial: e })}
               onOpenOccurrence={(o) => setEditing({ initial: o.event, occurrence: o })}
+              onOpenJournal={(date) => {
+                setJournalDate(date);
+                setTab('journal');
+              }}
             />
           )}
           {tab === 'journal' && <JournalPage services={services} date={journalDate} onDateChange={setJournalDate} />}

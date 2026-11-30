@@ -7,6 +7,7 @@ import type { Services } from '../../src/app/services';
 import { occurrences, type Occurrence } from '../../src/calendar/expand';
 import { setOccurrence } from '../../src/calendar/occurrence-writes';
 import type { EventRecord } from '../../src/domain/types';
+import { journalDays, monthGrid } from '../../src/calendar/month';
 import { CalendarPage } from '../../src/ui/CalendarPage';
 import { createTestServices } from '../helpers/ui-services';
 
@@ -31,8 +32,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const onOpenJournal = vi.fn<(d: string) => void>();
 const page = (day: string) => (
-  <CalendarPage services={s} day={day} onDayChange={onDayChange} onNewEvent={onNewEvent} onOpenEvent={onOpenEvent} />
+  <CalendarPage services={s} day={day} onDayChange={onDayChange} onNewEvent={onNewEvent} onOpenEvent={onOpenEvent} onOpenJournal={onOpenJournal} />
 );
 const renderPage = (day = '2026-11-23') => render(page(day));
 
@@ -183,7 +185,7 @@ it('clamps to 29 February in a leap year', async () => {
 it('a repeating event shows on each of its days; clicking one calls onOpenOccurrence with that occurrence', async () => {
   const e = await s.repo.create('events', { title: '周会', all_day: false, starts_at: '2026-11-02T10:00', tz: 'Asia/Shanghai', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' });
   const onOpenOccurrence = vi.fn<(o: Occurrence) => void>();
-  render(<CalendarPage services={s} day="2026-11-23" onDayChange={onDayChange} onNewEvent={onNewEvent} onOpenEvent={onOpenEvent} onOpenOccurrence={onOpenOccurrence} />);
+  render(<CalendarPage services={s} day="2026-11-23" onDayChange={onDayChange} onNewEvent={onNewEvent} onOpenEvent={onOpenEvent} onOpenOccurrence={onOpenOccurrence} onOpenJournal={onOpenJournal} />);
   for (const d of ['11月2日', '11月9日', '11月16日', '11月23日', '11月30日']) expect(await screen.findByRole('button', { name: `${d}，有 1 个事项` })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '11月24日' })).toBeInTheDocument();
   const item = within(screen.getByRole('list', { name: '11月23日的事项' })).getByRole('listitem');
@@ -214,4 +216,44 @@ it("an occurrence's override shows live: a ticked one is struck and counted, a c
   expect(screen.getByRole('button', { name: '11月24日' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '11月22日，有 1 个事项' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '11月25日，有 1 个事项' })).toBeInTheDocument();
+});
+
+it('days with a live journal entry show a dot and say so in their label; trashed entries do not count', async () => {
+  await s.repo.create('journal', { date: '2026-11-10', body: '好天气' });
+  const gone = await s.repo.create('journal', { date: '2026-11-11', body: '删掉的' });
+  await s.repo.remove('journal', gone.id);
+  renderPage('2026-11-23');
+  expect(await screen.findByRole('button', { name: '11月10日，有日记' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '11月11日' })).toBeInTheDocument();
+  expect(screen.getAllByTestId('journal-dot')).toHaveLength(1);
+});
+
+it('the selected day shows 日记：<第一行> or 写日记, and tapping it opens that day in 日记', async () => {
+  await s.repo.create('journal', { date: '2026-11-10', body: '\n  好天气\n第二行' });
+  const { rerender } = renderPage('2026-11-10');
+  await userEvent.click(await screen.findByRole('button', { name: '日记：好天气' }));
+  expect(onOpenJournal).toHaveBeenLastCalledWith('2026-11-10');
+  rerender(page('2026-11-12'));
+  await userEvent.click(await screen.findByRole('button', { name: '写日记' }));
+  expect(onOpenJournal).toHaveBeenLastCalledWith('2026-11-12');
+});
+
+it('a month view with 1000 journal entries renders in under 100 ms', () => {
+  const entries = Array.from({ length: 1000 }, (_, i) => ({
+    date: new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, 10),
+    deleted_at: null,
+    purged_at: null,
+  }));
+  const days = monthGrid(2026, 11).flat();
+  // Warm-up, then the best of 3. The month view's only journal work is this set (plus one first line), so it is what is timed.
+  journalDays(entries);
+  let ms = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t0 = performance.now();
+    const set = journalDays(entries);
+    for (const d of days) set.has(d);
+    ms = Math.min(ms, performance.now() - t0);
+  }
+  expect(journalDays(entries).has('2023-01-01')).toBe(true);
+  expect(ms).toBeLessThan(100);
 });

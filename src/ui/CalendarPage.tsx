@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import type { Services } from '../app/services';
 import { isRepeating, type Occurrence } from '../calendar/expand';
-import { eventsByDay, eventsOnDay, monthGrid, type DayEntry } from '../calendar/month';
+import { eventsByDay, eventsOnDay, journalDays, monthGrid, type DayEntry } from '../calendar/month';
 import { deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
 import type { EventRecord } from '../domain/types';
+import { journalLine } from '../journal/journal-read';
 import { useLiveRecords } from './useLiveRecords';
 import { zoneLabel } from './zone-label';
 
@@ -17,6 +18,8 @@ export interface CalendarPageProps {
   onOpenEvent: (e: EventRecord) => void;
   /** Opens one occurrence of a repeating event. Without it, an occurrence opens its event via onOpenEvent. */
   onOpenOccurrence?: (o: Occurrence) => void;
+  /** Opens that day in 日记 (the shell switches tab). */
+  onOpenJournal: (date: string) => void;
 }
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -45,9 +48,16 @@ const isDoneImportant = (o: Occurrence): boolean => o.event.important && o.done;
 const entryKey = (x: DayEntry): string => `${x.occurrence.event.id}/${x.occurrence.occurrenceDate}`;
 
 /** The calendar: a Monday-first month grid on top, the events of the selected day below. */
-export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEvent, onOpenOccurrence }: CalendarPageProps) {
+export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEvent, onOpenOccurrence, onOpenJournal }: CalendarPageProps) {
   const events = useLiveRecords(services.repo, services.engine, 'events');
   const overrides = useLiveRecords(services.repo, services.engine, 'event_overrides');
+  const journal = useLiveRecords(services.repo, services.engine, 'journal');
+  const withJournal = useMemo(() => journalDays(journal), [journal]);
+  // Only the selected day's first line is read; the other bodies are never looked at.
+  const dayLine = useMemo(() => {
+    const entry = journal.find((j) => j.date === day && j.deleted_at === null && j.purged_at === null);
+    return entry === undefined ? '' : journalLine(entry.body);
+  }, [journal, day]);
   const tz = deviceZone();
   const today = localDateOf(new Date(), tz);
   const year = Number(day.slice(0, 4));
@@ -92,8 +102,10 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
               if (date === today) classes.push('today');
               if (date === day) classes.push('selected');
               const doneCount = list.filter((x) => x.occurrence.done).length;
-              const name =
+              const hasJournal = withJournal.has(date);
+              const base =
                 list.length > 0 ? `${monthDay(date)}，有 ${list.length} 个事项${doneCount > 0 ? `，其中 ${doneCount} 个已完成` : ""}` : monthDay(date);
+              const name = hasJournal ? `${base}，有日记` : base;
               return (
                 <div key={date} role="gridcell" className="day-slot">
                   <button
@@ -115,6 +127,7 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
                           className={`event-dot${x.occurrence.event.important ? ' important' : ''}${isDoneImportant(x.occurrence) ? ' done-important' : ''}`}
                         />
                       ))}
+                      {hasJournal && <span data-testid="journal-dot" className="event-dot journal-dot" />}
                     </span>
                   </button>
                 </div>
@@ -129,6 +142,9 @@ export function CalendarPage({ services, day, onDayChange, onNewEvent, onOpenEve
           新建事项
         </button>
       </div>
+      <button type="button" className="journal-link" onClick={() => onOpenJournal(day)}>
+        {dayLine === '' ? '写日记' : `日记：${dayLine}`}
+      </button>
       {selected.length === 0 ? (
         <p className="muted empty">这一天没有事项</p>
       ) : (

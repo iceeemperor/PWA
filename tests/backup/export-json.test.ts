@@ -66,7 +66,7 @@ describe('buildBackup', () => {
 
   it('has an empty array for every table that does not exist yet', async () => {
     const f = await buildBackup(db);
-    for (const k of ['event_overrides', 'notes', 'journal'] as const) {
+    for (const k of ['event_overrides', 'notes'] as const) {
       expect(f.tables[k]).toEqual([]);
     }
   });
@@ -87,6 +87,23 @@ describe('buildBackup', () => {
     }
     expect(f.tables.notes.find((r) => r.id === memo.id)!.deleted_at).not.toBeNull();
     expect(f.tables.notes.find((r) => r.id === live.id)).toMatchObject({ kind: 'note', labels: ['工作'] });
+    expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
+  });
+
+  it('exports journal entries, trashed ones included, tombstones left out', async () => {
+    const live = await repo.create('journal', { date: '2026-11-01', body: '一' });
+    const gone = await repo.create('journal', { date: '2026-11-02', body: '二' });
+    await repo.remove('journal', gone.id);
+    const dead = await repo.create('journal', { date: '2026-11-03', body: '三' });
+    const row = await db.raw.get('journal', dead.id);
+    await db.raw.put('journal', { ...row, body: '', purged_at: '2026-11-05T11:00:00.000Z' });
+    const f = await buildBackup(db);
+    expect(f.tables.journal.map((r) => r.id).sort()).toEqual([live.id, gone.id].sort());
+    for (const r of f.tables.journal) {
+      expect(r).not.toHaveProperty('user_id');
+      expect(r).not.toHaveProperty('purged_at');
+    }
+    expect(f.tables.journal.find((r) => r.id === gone.id)!.deleted_at).not.toBeNull();
     expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
   });
 

@@ -77,3 +77,10 @@ export function eventsByDay(events: EventRecord[], overrides: OverrideLike[], da
 export function eventsOnDay(events: EventRecord[], overrides: OverrideLike[], date: string, tz: string): DayEntry[] {
   return eventsByDay(events, overrides, [date], tz).get(date)!;
 }
+
+/** The dates that have a live journal entry (the calendar's dots). Trashed and purged entries do not count. */
+export function journalDays(entries: readonly { date: string; deleted_at: string | null; purged_at: string | null }[]): Set<string> {
+  const out = new Set<string>();
+  for (const e of entries) if (e.deleted_at === null && e.purged_at === null) out.add(e.date);
+  return out;
+}
