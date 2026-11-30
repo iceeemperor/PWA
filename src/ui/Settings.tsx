@@ -22,7 +22,7 @@ const TABLE_TEXT: Record<TableName, string> = { todos: '待办', notes: '笔记'
 const KIND_TEXT: Record<OpKind, string> = { insert: '新增', update: '修改', delete: '删除', restore: '还原' };
 const SKIP_TEXT: Record<string, string> = {
   exists: '已存在', purged: '已被永久清除', purged_parent: '所属事项已被永久清除',
-  occurrence_taken: '同一次已有较新的记录',
+  occurrence_taken: '同一次已有较新的记录', date_taken: '这一天已有日记',
 };
 const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   network: '网络连接失败',
@@ -401,7 +401,7 @@ function ImportResultView({ view }: { view: ImportView }) {
       </div>
     );
   }
-  const { added, restored, skipped } = view.summary;
+  const { added, restored, skipped, taken_dates } = view.summary;
   const reasons = Object.entries(skipped).filter(([, n]) => n > 0);
   const skippedTotal = reasons.reduce((sum, [, n]) => sum + n, 0);
   return (
@@ -414,6 +414,7 @@ function ImportResultView({ view }: { view: ImportView }) {
           {reasons.map(([reason, n]) => (
             <li key={reason}>
               {`${SKIP_TEXT[reason] ?? reason} ${n} 条`}
+              {reason === 'date_taken' && taken_dates && taken_dates.length > 0 && `：${taken_dates.join('、')}`}
             </li>
           ))}
         </ul>

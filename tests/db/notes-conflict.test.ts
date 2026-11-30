@@ -287,6 +287,25 @@ describe('notes: what the server writes passes the client rules', () => {
   });
 });
 
+describe('journal entries: conflict copies (stage 5)', () => {
+  it('a copy of an overwritten entry is a note titled by the date, with the old body, no checklist or labels, and passes the client rules', async () => {
+    const J1 = randomUUID();
+    const a = await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: 'v1' } });
+    await push('journal', { kind: 'update', id: J1, base_rev: a.rev, fields: { body: 'v2 from phone' } });
+    const r = await push('journal', { kind: 'update', id: J1, base_rev: a.rev, fields: { body: 'v2 from pc' } });
+    expect(r).toMatchObject({ status: 'applied', conflict: true, copies: 1, merged: false });
+    const [c, ...rest] = await copiesOf();
+    expect(rest).toHaveLength(0);
+    expect(c).toMatchObject({ kind: 'note', body: 'v2 from phone', checklist: [], labels: [], color: null, pinned: false,
+      archived: false, origin: { source_table: 'journal', source_id: J1, source_label: '2026-11-30' } });
+    expect(TITLE_RE.exec(c.title)?.[1]).toBe('2026-11-30');
+    expect(() => validateNoteFields({
+      kind: c.kind, title: c.title, body: c.body, checklist: c.checklist, color: c.color, pinned: c.pinned,
+      labels: c.labels, archived: c.archived, origin: c.origin, encrypted: c.encrypted, crypto: c.crypto,
+    })).not.toThrow();
+  });
+});
+
 describe('the SQL first-line rule equals firstLine in src/notes/markdown.ts', () => {
   const inputs = [
     '', '   ', '\n\n x \n y', '# 标题', '## ## 双重', '> - [ ] 任务 一', '1. 第一', '2) 第二', '10. ten', '- [x] done', '- [X] DONE',

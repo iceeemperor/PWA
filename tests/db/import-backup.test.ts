@@ -336,3 +336,49 @@ describe('import_backup: server-managed keys and the setting (F7)', () => {
     expect((await rowOf(id1)).updated_at).toEqual(new Date('2025-01-02T00:00:00Z'));
   });
 });
+
+describe('import_backup: a taken journal day (stage 5, plan decision 12)', () => {
+  const jr = (id: string, over: Row = {}): Row => ({ id, date: '2026-11-30', body: 'from file', deleted_at: null, ...over });
+  const asPostgres = async (sql: string, args: unknown[] = []) => { await t.asRole('postgres'); await t.pg.query(sql, args); };
+
+  it('a journal row whose day is taken by another live entry is skipped as date_taken and listed in taken_dates', async () => {
+    const live = randomUUID();
+    await impRaw(A, { tables: { journal: [jr(live, { body: 'cloud' }), jr(randomUUID(), { date: '2026-11-01', body: 'cloud 2' })] } });
+    const j1 = randomUUID(); const j2 = randomUUID(); const j3 = randomUUID(); const j4 = randomUUID(); const j5 = randomUUID();
+    const r = await impRaw(A, { tables: { journal: [
+      jr(j1),                                                        // taken by `live`
+      jr(j2, { date: '2026-12-05' }),                                // free: added
+      jr(j3, { date: '2026-12-05' }),                                // the second live one of that day in the file
+      jr(j4, { deleted_at: '2026-11-30T01:00:00Z' }),                // trashed: imported although the day is taken
+      jr(j5, { date: '2026-11-01' }),                                // taken
+      jr(live, { body: 'file' }),                                    // the same id: exists, not taken
+    ] } });
+    expect(r).toEqual({ added: 2, restored: 0, skipped: { exists: 1, date_taken: 3 },
+      taken_dates: ['2026-11-01', '2026-11-30', '2026-12-05'] });
+    expect(await rowOfRaw(t, live, 'journal')).toMatchObject({ body: 'cloud' });
+    expect(await rowOfRaw(t, j2, 'journal')).toMatchObject({ date: '2026-12-05', deleted_at: null });
+    expect((await rowOfRaw(t, j4, 'journal')).deleted_at).not.toBeNull();
+    for (const id of [j1, j3, j5]) await expect(rowOfRaw(t, id, 'journal')).rejects.toThrow(/no journal row/);
+  });
+
+  it('taken_dates has each date once and is absent when nothing was taken', async () => {
+    await impRaw(A, { tables: { journal: [jr(randomUUID())] } });
+    const r = await impRaw(A, { tables: { journal: [jr(randomUUID()), jr(randomUUID())] } });
+    expect(r).toEqual({ added: 0, restored: 0, skipped: { date_taken: 2 }, taken_dates: ['2026-11-30'] });
+    expect(await impRaw(A, { tables: { journal: [jr(randomUUID(), { date: '2026-12-24' })] } }))
+      .toEqual({ added: 1, restored: 0, skipped: {} });
+  });
+
+  it('restore-purged: a purged entry whose day is now taken is skipped; another user does not take a day', async () => {
+    const old = randomUUID();
+    await impRaw(A, { tables: { journal: [jr(old)] } });
+    await asPostgres(`update journal set deleted_at = now() - interval '31 days' where id = $1`, [old]);
+    await asPostgres('select purge_expired()');
+    const live = randomUUID();
+    await impRaw(A, { tables: { journal: [jr(live, { body: 'newer' })] } });
+    expect(await impRaw(A, { tables: { journal: [jr(old)] } }, true))
+      .toEqual({ added: 0, restored: 0, skipped: { date_taken: 1 }, taken_dates: ['2026-11-30'] });
+    expect((await rowOfRaw(t, old, 'journal')).purged_at).not.toBeNull();
+    expect(await impRaw(B, { tables: { journal: [jr(randomUUID())] } })).toEqual({ added: 1, restored: 0, skipped: {} });
+  });
+});

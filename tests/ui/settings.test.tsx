@@ -287,6 +287,14 @@ describe('Settings: edges', () => {
     expect(await screen.findByText(/同一次已有较新的记录 2 条/)).toBeInTheDocument();
   });
 
+  it('the import result shows 这一天已有日记 for date_taken and lists the taken dates', async () => {
+    cloud.importBackup.mockResolvedValue({ added: 1, restored: 0, skipped: { date_taken: 2 }, taken_dates: ['2026-11-01', '2026-11-30'] });
+    renderSettings();
+    await pickFile(goodFile());
+    expect(await screen.findByText(/这一天已有日记 2 条/)).toBeInTheDocument();
+    expect(screen.getByText(/2026-11-01、2026-11-30/)).toBeInTheDocument();
+  });
+
   it('passes the restore-purged choice, groups skips by reason and syncs after importing', async () => {
     cloud.importBackup.mockResolvedValue({ added: 0, restored: 0, skipped: { exists: 3, purged: 1, purged_parent: 2 } });
     renderSettings();

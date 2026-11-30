@@ -162,6 +162,11 @@ export interface PushResult {
   message: string | null;
   /** How many conflict copies the server made for this push (0 or 1; absent from older servers). */
   copies?: number;
+  /**
+   * True when a journal insert was merged into the live entry of its day (plan decision 3): record is that entry,
+   * whose id may differ from the pushed one. False for every other result; absent from older servers.
+   */
+  merged?: boolean;
 }
 
 export interface PullPage {
@@ -193,4 +198,6 @@ export interface ImportSummary {
   added: number;
   restored: number;
   skipped: Record<string, number>;
+  /** The days whose journal rows were skipped as date_taken: sorted, each once; absent when none was. */
+  taken_dates?: string[];
 }
