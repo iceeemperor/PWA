@@ -3,7 +3,7 @@
 // a restore that would give a day two live entries is invalid.
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTestDb, rowOf as rowOfRaw, TEST_USER_A as A, type TestDb } from './harness';
+import { createTestDb, rowOf as rowOfRaw, TEST_USER_A as A, TEST_USER_B as B, type TestDb } from './harness';
 
 type Row = Record<string, any>;
 type Kind = 'insert' | 'update' | 'delete' | 'restore';
@@ -92,6 +92,13 @@ describe('journal: same-day merge', () => {
     await push('journal', { kind: 'insert', id: J1, fields: { date: '2026-11-30', body: '一' } });
     expect(await push('journal', { kind: 'insert', id: J2, fields: { date: '2026-12-01', body: '二' } }))
       .toMatchObject({ status: 'applied', merged: false, record: { id: J2, body: '二' } });
+    // User B, same day as A's entry: a separate entry of B's own.
+    const JB = randomUUID();
+    await t.asUser(B);
+    const rb = (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', ['journal',
+      JSON.stringify({ op_id: randomUUID(), id: JB, kind: 'insert', base_rev: null, fields: { date: '2026-11-30', body: 'B 的' } })])).rows[0].r;
+    expect(rb).toMatchObject({ status: 'applied', merged: false, record: { id: JB, user_id: B, body: 'B 的' } });
+    expect(await journalRow(J1)).toMatchObject({ body: '一', user_id: A });
   });
 
   it('a trashed entry of that day does not take merges: a new id is inserted', async () => {

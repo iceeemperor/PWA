@@ -177,7 +177,8 @@ revoke execute on function conflict_copy(uuid, text, uuid, jsonb, text) from pub
 --     incoming body, or the same body, changes nothing; a stored body that is blank is replaced) and writes nothing
 --     for the pushed id. The result is that entry (merged), with merged: true, conflict false and copies 0, and it is
 --     what applied_ops keeps, so a replayed op_id returns it again and appends nothing. Inserts for one user and day
---     are serialized by an advisory lock, so two new ids for a free day never race into the unique index;
+--     are serialized by an advisory lock, taken before the row lock, so two new ids for a free day never race into the
+--     unique index and two inserts of one day never deadlock;
 --   * restoring an entry whose day has another live entry is invalid, 'date already has a journal entry' (decision 8);
 --   * every result, the early invalid ones too, has merged (false unless an insert was merged).
 create or replace function push_change(p_table text, p_op jsonb) returns jsonb
@@ -246,6 +247,14 @@ begin
       return v_result;
     end if;
 
+    -- A journal insert takes its day lock BEFORE the row lock below. Lock order is always day lock, then row: otherwise
+    -- an insert of the day's live id (row lock held, waiting for the day) and an insert of a new id for that day (day
+    -- lock held, waiting for the live row) deadlock. Inserts for one user and day wait for each other, so two new ids
+    -- for a free day never both insert.
+    if p_table = 'journal' and v_kind = 'insert' and jsonb_typeof(v_fields -> 'date') = 'string' then
+      perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':journal:' || (v_fields ->> 'date'), 0));
+    end if;
+
     execute format('select to_jsonb(t) from public.%I t where t.id = $1 and t.user_id = $2 for update', p_table)
       into v_row using v_id, v_uid;
 
@@ -259,9 +268,9 @@ begin
 
     -- The journal: one live entry per day. An insert for a day that already has one (whatever its id) is merged into
     -- that entry (plan decisions 1 and 3), before the pushed id's own row is looked at (it may be new, trashed or gone).
+    -- The day lock is already held (taken above, before the row lock).
+    -- An insert whose own id is live on day D1 but whose date is D2 merges into D2's entry; clients never change a date.
     if p_table = 'journal' and v_kind = 'insert' and jsonb_typeof(v_fields -> 'date') = 'string' then
-      -- Inserts for one user and day wait for each other, so two new ids for a free day never both insert.
-      perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':journal:' || (v_fields ->> 'date'), 0));
       select to_jsonb(j) into v_live from public.journal j
        where j.user_id = v_uid and j.date = v_fields ->> 'date' and j.deleted_at is null and j.purged_at is null
        for update;
