@@ -2,7 +2,7 @@ import type { IDBPTransaction } from 'idb';
 import type { LocalDb } from '../data/local-db';
 import { defaultsOf } from '../domain/tables';
 import { TABLES, type PullPage, type PushOp, type PushResult, type QueuedOp, type TableName } from '../domain/types';
-import { mergedPrefix } from '../journal/journal-writes';
+import { mergedPrefix } from '../journal/journal-merge';
 import { CloudError, type CloudClient, type CloudErrorKind } from './cloud';
 
 /** Pull starts this many revs before the cursor (spec 8.1), so commits that landed out of order are not missed. */
@@ -223,7 +223,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
    * A journal insert the server merged into the live entry of its day (plan decision 4), in one transaction: removes
    * the pushed op; moves the record's later ops onto the merged entry's id and rev, a body becoming the other
    * devices' part of the merged body + that body (mergedPrefix); and replaces the local copy of the pushed id with the
-   * merged entry (with the later ops laid on top). A later body that cannot be rebased keeps its body and base_rev, so
+   * merged entry (with every op still queued for it laid on top). A later body that cannot be rebased keeps its body and base_rev, so
    * the server keeps the merged body as a conflict copy instead of overwriting it unseen.
    */
   function settleMerged(op: QueuedOp, res: PushResult): Promise<void> {
@@ -236,7 +236,6 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       // An insert without a body changed nothing on the server, like a blank one.
       const pushedBody = typeof op.fields.body === 'string' ? op.fields.body : '';
       const prefix = typeof server.body === 'string' ? mergedPrefix(server.body, pushedBody) : null;
-      const pending: QueuedOp[] = [];
       let cursor = await queue.openCursor(IDBKeyRange.lowerBound(op.seq, true));
       while (cursor) {
         const later = cursor.value as QueuedOp;
@@ -250,10 +249,14 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
             next.base_rev = res.rev;
           }
           await cursor.update(next);
-          if (next.failed === null) pending.push(next);
         }
         cursor = await cursor.continue();
       }
+      // Every op still to come for the merged entry, in seq order: the retargeted ones and the entry's own (when its id
+      // differs from the pushed one, it can have edits of its own queued here).
+      const pending = ((await queue.getAll()) as QueuedOp[]).filter(
+        (q) => q.failed === null && q.table === op.table && q.id === server.id,
+      );
 
       const store = tx.objectStore(op.table);
       const local = (await store.get(op.id)) as Stored | undefined;
@@ -262,7 +265,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       // A tombstone stays a tombstone; and a replayed (stale) result never takes the local copy backwards.
       if (target?.purged_at != null) return;
       const base = target && target.rev > server.rev ? target : server;
-      await store.put(pending.length > 0 ? overlay(base, local, pending) : base);
+      await store.put(pending.length > 0 ? overlay(base, local ?? target, pending) : base);
     });
   }
 

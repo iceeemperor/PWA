@@ -3,7 +3,7 @@ import type { LocalDb } from '../../src/data/local-db';
 import type { JournalRecord, NoteRecord, PushOp } from '../../src/domain/types';
 import { journalId } from '../../src/journal/journal-id';
 import { writeJournal } from '../../src/journal/journal-writes';
-import type { CloudClient } from '../../src/sync/cloud';
+import { CloudError, type CloudClient } from '../../src/sync/cloud';
 import { TEST_USER_A, createTestDb, type TestDb } from '../db/harness';
 import { createDevice, type Device } from '../helpers/device';
 import { createFlakyCloud } from '../helpers/flaky-cloud';
@@ -130,5 +130,33 @@ describe('journal entries of one day written on two devices merge', () => {
       expect(copies[0].body).toBe(`A 的${SEP}B 的`);
     }
     expect(b.engine.status().notices).toEqual({ copies: 1, lost: 0 });
+  });
+});
+
+describe('settling a merge', () => {
+  it("keeps the merged entry's own pending edits visible locally", async () => {
+    const id0 = await journalId(U, DAY, 0);
+    const other = await journalId(U, DAY, 1);
+    const merged = { id: other, user_id: U, date: DAY, body: `A 的${SEP}B 的`, encrypted: false, crypto: null,
+      created_at: '2026-11-30T00:00:00.000Z', updated_at: '2026-11-30T01:00:00.000Z', rev: 5, deleted_at: null, purged_at: null };
+    // The merge result for B's insert, then the connection drops before the entry's own edit is pushed.
+    const results = [{ status: 'applied', conflict: false, rev: 5, record: merged, message: null, copies: 0, merged: true }];
+    const scripted = {
+      ...createFlakyCloud(cloud),
+      push: async () => {
+        const next = results.shift();
+        if (!next) throw new CloudError('network');
+        return next;
+      },
+    } as unknown as CloudClient;
+    const d = await device('c', scripted);
+    expect((await writeJournal(d.repo, U, DAY, 'B 的')).id).toBe(id0);
+    // The merged id is also here, live, with an edit of its own queued after B's insert.
+    await d.db.raw.put('journal', { ...merged, body: 'A 的', rev: 4 });
+    await d.repo.update('journal', other, { body: 'A 的，本机改的' });
+    expect(await d.engine.sync()).toMatchObject({ outcome: 'offline', pushed: 1, conflicts: 0, copies: 0 });
+    expect(await d.repo.get('journal', id0)).toBeUndefined();
+    expect(await d.repo.get('journal', other)).toMatchObject({ body: 'A 的，本机改的', rev: 5 });
+    expect(((await d.db.raw.getAll('queue')) as { id: string }[]).map((q) => q.id)).toEqual([other]);
   });
 });

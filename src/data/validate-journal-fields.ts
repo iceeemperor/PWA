@@ -4,7 +4,7 @@ import type { JournalFields } from '../domain/types';
 // The journal field rules. The Repo and the backup validator both use validateJournalFields, so the two client checks
 // are the same. The cloud has the same rules as CHECKs on the journal table
 // (supabase/migrations/20261201000100_journal.sql); tests/db/field-rules.test.ts keeps them in agreement.
-// Rule NOT enforced here: one live entry per date (the cloud's unique index; the client picks the id with findJournalSlot).
+// Rule NOT enforced here: one live entry per date (the cloud's unique index; the client picks the id in writeJournal).
 
 /**
  * Checks a whole entry (every content field; for an edit, the stored record with the changes applied). Throws
