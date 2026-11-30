@@ -90,9 +90,9 @@ const GIVEN_ID_TABLES: readonly TableName[] = ['event_overrides', 'journal'];
 
 export interface CreateOptions {
   /**
-   * The new record's id instead of a fresh one; event_overrides only (any other table throws). It must be a UUID and
-   * not already be in the local database (RecordExistsError), and must be lowercase: turning an existing override into the wanted one is
-   * the caller's update.
+   * The new record's id instead of a fresh one; only for GIVEN_ID_TABLES, event_overrides and journal (any other
+   * table throws). It must be a UUID and not already be in the local database (RecordExistsError), and must be
+   * lowercase: turning an existing record into the wanted one is the caller's update.
    */
   id?: string;
 }

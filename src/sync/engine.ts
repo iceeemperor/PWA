@@ -2,6 +2,7 @@ import type { IDBPTransaction } from 'idb';
 import type { LocalDb } from '../data/local-db';
 import { defaultsOf } from '../domain/tables';
 import { TABLES, type PullPage, type PushOp, type PushResult, type QueuedOp, type TableName } from '../domain/types';
+import { mergedPrefix } from '../journal/journal-writes';
 import { CloudError, type CloudClient, type CloudErrorKind } from './cloud';
 
 /** Pull starts this many revs before the cursor (spec 8.1), so commits that landed out of order are not missed. */
@@ -218,6 +219,53 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
     });
   }
 
+  /**
+   * A journal insert the server merged into the live entry of its day (plan decision 4), in one transaction: removes
+   * the pushed op; moves the record's later ops onto the merged entry's id and rev, a body becoming the other
+   * devices' part of the merged body + that body (mergedPrefix); and replaces the local copy of the pushed id with the
+   * merged entry (with the later ops laid on top). A later body that cannot be rebased keeps its body and base_rev, so
+   * the server keeps the merged body as a conflict copy instead of overwriting it unseen.
+   */
+  function settleMerged(op: QueuedOp, res: PushResult): Promise<void> {
+    return inTx(op.table, async (tx) => {
+      const queue = tx.objectStore(QUEUE);
+      await queue.delete(op.seq);
+      const rec = res.record;
+      if (!rec) return;
+      const server = asLocal(rec);
+      // An insert without a body changed nothing on the server, like a blank one.
+      const pushedBody = typeof op.fields.body === 'string' ? op.fields.body : '';
+      const prefix = typeof server.body === 'string' ? mergedPrefix(server.body, pushedBody) : null;
+      const pending: QueuedOp[] = [];
+      let cursor = await queue.openCursor(IDBKeyRange.lowerBound(op.seq, true));
+      while (cursor) {
+        const later = cursor.value as QueuedOp;
+        if (later.table === op.table && later.id === op.id) {
+          const next: QueuedOp = { ...later, id: server.id };
+          const body = later.fields.body;
+          const rebased = typeof body !== 'string' || prefix !== null;
+          if (typeof body === 'string' && prefix !== null) next.fields = { ...later.fields, body: prefix + body };
+          // As in settleApplied: never lower, never on an insert.
+          if (rebased && later.kind !== 'insert' && res.rev !== null && (later.base_rev === null || later.base_rev < res.rev)) {
+            next.base_rev = res.rev;
+          }
+          await cursor.update(next);
+          if (next.failed === null) pending.push(next);
+        }
+        cursor = await cursor.continue();
+      }
+
+      const store = tx.objectStore(op.table);
+      const local = (await store.get(op.id)) as Stored | undefined;
+      if (op.id !== server.id) await store.delete(op.id);
+      const target = op.id === server.id ? local : ((await store.get(server.id)) as Stored | undefined);
+      // A tombstone stays a tombstone; and a replayed (stale) result never takes the local copy backwards.
+      if (target?.purged_at != null) return;
+      const base = target && target.rev > server.rev ? target : server;
+      await store.put(pending.length > 0 ? overlay(base, local, pending) : base);
+    });
+  }
+
   /** Removes the op and turns the local copy into a tombstone: content back to the defaults, purged_at set. */
   function settlePurged(op: QueuedOp, res: PushResult): Promise<void> {
     return inTx(op.table, async (tx) => {
@@ -354,9 +402,11 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       report.copies += res.copies ?? 0;
       switch (res.status) {
         case 'applied':
-          await settleApplied(op, res);
+          // A merge is not a conflict: it makes no copy and is not counted as one.
+          if (res.merged && op.table === 'journal') await settleMerged(op, res);
+          else await settleApplied(op, res);
           report.pushed++;
-          if (res.conflict) report.conflicts++;
+          if (res.conflict && !res.merged) report.conflicts++;
           break;
         case 'dropped_trashed':
           await settleApplied(op, res);

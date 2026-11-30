@@ -9,7 +9,7 @@ import type { JournalRecord } from '../domain/types';
 const JOURNAL_NAMESPACE = '8d3f6a52-1c7e-4b9a-a2d4-6e5b0f9c3a17';
 
 /** How many ids of one day's chain findJournalSlot tries. */
-const MAX_IDS = 20;
+export const MAX_JOURNAL_IDS = 20;
 
 /**
  * The id of the day's entry: stable, lowercase, and the same on every device. `n` picks a link in the fallback chain
@@ -33,7 +33,7 @@ export async function findJournalSlot(
   userId: string,
   date: string,
 ): Promise<{ id: string; live: JournalRecord | null }> {
-  for (let n = 0; n < MAX_IDS; n++) {
+  for (let n = 0; n < MAX_JOURNAL_IDS; n++) {
     const id = await journalId(userId, date, n);
     const record = await repo.get('journal', id);
     if (record === undefined) return { id, live: null };
