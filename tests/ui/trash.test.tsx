@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
@@ -65,6 +65,28 @@ describe('TrashSection journal', () => {
     await userEvent.click(screen.getByRole('button', { name: '复制' }));
     expect(writeText).toHaveBeenCalledWith('好天气\n# 第二行');
     expect(await screen.findByText('已复制')).toBeTruthy();
+  });
+
+  it('已复制 clears after about 2 s, and when another trash action runs', async () => {
+    await trashedDay('2026-11-10', 'x');
+    render(<TrashSection services={services} />);
+    await screen.findByRole('button', { name: '复制' });
+    // Fake timers only after the first read, so the queries' own polling keeps real timers.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime('2026-11-23T04:00:00Z');
+    const click = async (name: string) => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }));
+      });
+    };
+    await click('复制');
+    expect(screen.getByText('已复制')).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(2100); });
+    expect(screen.queryByText('已复制')).toBeNull();
+    await click('复制');
+    expect(screen.getByText('已复制')).toBeTruthy();
+    await click('展开');
+    expect(screen.queryByText('已复制')).toBeNull();
   });
 
   it('复制 says so when the clipboard refuses', async () => {

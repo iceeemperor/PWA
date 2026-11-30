@@ -238,22 +238,22 @@ it('the selected day shows 日记：<第一行> or 写日记, and tapping it ope
   expect(onOpenJournal).toHaveBeenLastCalledWith('2026-11-12');
 });
 
-it('a month view with 1000 journal entries renders in under 100 ms', () => {
-  const entries = Array.from({ length: 1000 }, (_, i) => ({
-    date: new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, 10),
-    deleted_at: null,
-    purged_at: null,
-  }));
-  const days = monthGrid(2026, 11).flat();
-  // Warm-up, then the best of 3. The month view's only journal work is this set (plus one first line), so it is what is timed.
-  journalDays(entries);
-  let ms = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const t0 = performance.now();
-    const set = journalDays(entries);
-    for (const d of days) set.has(d);
-    ms = Math.min(ms, performance.now() - t0);
+it('rendering the month with 1000 journal entries, until the journal dot shows, takes under 100 ms', async () => {
+  const body = '今天发生了很多事情，写下来留个记录。'.repeat(20); // a few hundred characters
+  for (let i = 0; i < 1000; i++) {
+    await s.repo.create('journal', { date: new Date(Date.UTC(2024, 2, 1 + i)).toISOString().slice(0, 10), body });
   }
-  expect(journalDays(entries).has('2023-01-01')).toBe(true);
+  const timeOnce = async (): Promise<number> => {
+    const t0 = performance.now();
+    const view = renderPage('2026-11-23');
+    await screen.findAllByTestId('journal-dot', undefined, { interval: 1 });
+    const ms = performance.now() - t0;
+    view.unmount();
+    return ms;
+  };
+  // A warm-up (JIT, first IndexedDB read), then the best of 3, so one GC pause or a busy machine can't fail it.
+  await timeOnce();
+  let ms = Infinity;
+  for (let k = 0; k < 3; k++) ms = Math.min(ms, await timeOnce());
   expect(ms).toBeLessThan(100);
-});
+}, 60000);

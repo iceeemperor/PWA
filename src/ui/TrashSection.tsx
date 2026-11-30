@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Services } from '../app/services';
 import { isRepeating, occurrences, type Occurrence } from '../calendar/expand';
 import { restoreOccurrence } from '../calendar/occurrence-writes';
@@ -76,6 +76,17 @@ export function TrashSection({ services }: { services: Services }) {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+  const clearCopied = (): void => {
+    clearTimeout(copiedTimer.current);
+    setCopied(null);
+  };
+  const showCopied = (msg: string): void => {
+    clearTimeout(copiedTimer.current);
+    setCopied(msg);
+    copiedTimer.current = setTimeout(() => setCopied(null), 2000);
+  };
   const now = new Date();
 
   const toRow = (r: { id: string; title: string; deleted_at: string | null }, goal: boolean): Row => ({
@@ -93,6 +104,7 @@ export function TrashSection({ services }: { services: Services }) {
   const occurrenceRows = cancelledOccurrences(liveEvents, overrides);
 
   async function restore(t: TableName, id: string) {
+    clearCopied();
     try {
       await repo.restore(t, id);
       setError(null);
@@ -103,6 +115,7 @@ export function TrashSection({ services }: { services: Services }) {
   }
 
   async function restoreDay(id: string) {
+    clearCopied();
     try {
       await restoreJournal(repo, id);
       setError(null);
@@ -115,13 +128,14 @@ export function TrashSection({ services }: { services: Services }) {
   async function copy(body: string) {
     try {
       await navigator.clipboard.writeText(body);
-      setCopied('已复制');
+      showCopied('已复制');
     } catch {
-      setCopied('复制失败');
+      showCopied('复制失败');
     }
   }
 
   async function restoreOne(o: Occurrence) {
+    clearCopied();
     try {
       await restoreOccurrence(repo, o);
       setError(null);
@@ -182,7 +196,10 @@ export function TrashSection({ services }: { services: Services }) {
                           </p>
                         )}
                       </div>
-                      <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : r.id)}>
+                      <button type="button" aria-expanded={expanded} onClick={() => {
+                          clearCopied();
+                          setOpen(expanded ? null : r.id);
+                        }}>
                         {expanded ? '收起' : '展开'}
                       </button>
                       <button type="button" onClick={() => void copy(r.body)}>
