@@ -59,3 +59,27 @@ export async function seedVersion3(
   for (const [k, v] of Object.entries(data.meta)) await db.put('meta', v, k);
   return db;
 }
+
+/**
+ * Builds the stage 4 database exactly as stage 4 did (version 4: todos, events, event_overrides, notes, queue, meta,
+ * every store created only if missing) and fills it.
+ */
+export async function seedVersion4(
+  name: string,
+  data: { todos: object[]; events: object[]; event_overrides: object[]; notes: object[]; queue: object[]; meta: Record<string, unknown> },
+) {
+  const db = await openDB(name, 4, {
+    upgrade(d) {
+      for (const t of ['todos', 'events', 'event_overrides', 'notes']) if (!d.objectStoreNames.contains(t)) d.createObjectStore(t, { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('queue')) d.createObjectStore('queue', { keyPath: 'seq', autoIncrement: true });
+      if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta');
+    },
+  });
+  for (const t of data.todos) await db.put('todos', t);
+  for (const e of data.events) await db.put('events', e);
+  for (const o of data.event_overrides) await db.put('event_overrides', o);
+  for (const n of data.notes) await db.put('notes', n);
+  for (const q of data.queue) await db.put('queue', q);
+  for (const [k, v] of Object.entries(data.meta)) await db.put('meta', v, k);
+  return db;
+}

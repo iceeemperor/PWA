@@ -8,6 +8,7 @@ import type {
   EventFields,
   FieldsOf,
   NewFields,
+  JournalFields,
   NoteFields,
   OpKind,
   OverrideFields,
@@ -18,6 +19,7 @@ import type {
 } from '../domain/types';
 import type { LocalDb } from './local-db';
 import { validateEventFields } from './validate-event-fields';
+import { validateJournalFields } from './validate-journal-fields';
 import { validateNoteFields } from './validate-note-fields';
 import { InvalidRecordError, validateTodoFields } from './validate-fields';
 import { validateOverrideFields } from './validate-override-fields';
@@ -80,8 +82,11 @@ export interface SearchOptions {
   limit?: number;
 }
 
-/** Tables whose records the caller may give an id: an override's id is derived from (event, date) (plan decision 3). */
-const GIVEN_ID_TABLES: readonly TableName[] = ['event_overrides'];
+/**
+ * Tables whose records the caller may give an id: an override's id is derived from (event, date) (plan decision 3), a
+ * journal entry's from (user, date) (src/journal/journal-id.ts).
+ */
+const GIVEN_ID_TABLES: readonly TableName[] = ['event_overrides', 'journal'];
 
 export interface CreateOptions {
   /**
@@ -154,6 +159,10 @@ const SPECS: Record<TableName, TableSpec> = {
   notes: {
     defaults: () => defaultsOf('notes') as unknown as Record<string, unknown>,
     validate: (f) => validateNoteFields(f as unknown as NoteFields),
+  },
+  journal: {
+    defaults: () => defaultsOf('journal') as unknown as Record<string, unknown>,
+    validate: (f) => validateJournalFields(f as unknown as JournalFields),
   },
   events: {
     defaults: () => defaultsOf('events') as unknown as Record<string, unknown>,

@@ -18,7 +18,7 @@ type Scope = 'all' | 'journal';
 type Busy = null | 'json' | 'markdown' | 'import';
 type ImportView = { kind: 'summary'; summary: ImportSummary } | { kind: 'invalid'; errors: string[] } | { kind: 'error'; message: string };
 
-const TABLE_TEXT: Record<TableName, string> = { todos: '待办', notes: '笔记', events: '日历事项', event_overrides: '重复事项的某一次' };
+const TABLE_TEXT: Record<TableName, string> = { todos: '待办', notes: '笔记', journal: '日记', events: '日历事项', event_overrides: '重复事项的某一次' };
 const KIND_TEXT: Record<OpKind, string> = { insert: '新增', update: '修改', delete: '删除', restore: '还原' };
 const SKIP_TEXT: Record<string, string> = {
   exists: '已存在', purged: '已被永久清除', purged_parent: '所属事项已被永久清除',

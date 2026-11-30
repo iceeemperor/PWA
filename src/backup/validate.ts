@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isStorableText, isCalendarDate, isCreatedAt, isNonBlank } from '../data/validate-fields';
 import { validateEventFields } from '../data/validate-event-fields';
+import { validateJournalFields } from '../data/validate-journal-fields';
 import { validateNoteFields } from '../data/validate-note-fields';
 import { validateOverrideFields } from '../data/validate-override-fields';
 import { isUuid } from '../domain/ids';
@@ -11,6 +12,7 @@ import {
   type BackupFile,
   type BackupTableKey,
   type EventFields,
+  type JournalFields,
   type NoteFields,
   type OverrideFields,
 } from '../domain/types';
@@ -26,7 +28,7 @@ export const MAX_VALIDATION_ERRORS = 20;
  */
 export const REFERENCES: Record<string, Record<string, string>> = { event_overrides: { event_id: 'events' } };
 
-const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'notes', 'events', 'event_overrides'];
+const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'notes', 'journal', 'events', 'event_overrides'];
 
 const datetime = z.iso.datetime({ offset: true });
 
@@ -122,7 +124,30 @@ const overrideSchema = z
     }
   });
 
-const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, notes: noteSchema, events: eventSchema, event_overrides: overrideSchema };
+// A journal row: the common fields, then every JournalFields key, through the Repo's validator.
+const JOURNAL_KEYS = ['date', 'body', 'encrypted', 'crypto'] as const satisfies readonly (keyof JournalFields)[];
+const journalSchema = z
+  .strictObject({
+    id: z.string().refine(isUuid, 'must be a UUID'),
+    created_at: datetime.refine(isCreatedAt, 'must lie between the years 2000 and 9999'),
+    updated_at: datetime,
+    deleted_at: datetime.nullable(),
+    ...(Object.fromEntries(JOURNAL_KEYS.map((k) => [k, z.unknown()])) as Record<(typeof JOURNAL_KEYS)[number], z.ZodUnknown>),
+  })
+  .superRefine((row, ctx) => {
+    const missing = JOURNAL_KEYS.filter((k) => !Object.hasOwn(row, k));
+    if (missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `missing field(s) ${missing.join(', ')}` });
+      return;
+    }
+    try {
+      validateJournalFields(row as unknown as JournalFields);
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', message: e instanceof Error ? e.message : 'is not a valid journal entry' });
+    }
+  });
+
+const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, notes: noteSchema, journal: journalSchema, events: eventSchema, event_overrides: overrideSchema };
 
 /** Key names come from the file: long ones are cut so an error message stays readable. */
 const MAX_KEY_IN_MESSAGE = 40;

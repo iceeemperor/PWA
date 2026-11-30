@@ -85,11 +85,11 @@ describe('validateBackup', () => {
     const t = todo();
     expect(validateBackup(withTodos([t, t]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
   });
-  it('rejects tables that have rows but are not supported yet, and accepts empty ones', () => {
+  it('rejects a journal row that is not a valid entry, and accepts empty tables', () => {
     expect(validateBackup({ ...valid(), tables: { ...valid().tables, journal: [{}] } })).toMatchObject({ ok: false });
     expect(validateBackup(valid())).toMatchObject({ ok: true });
   });
-  it('accepts a file with events, keeping them, and still rejects rows in journal', () => {
+  it('accepts a file with events, keeping them', () => {
     const r = validateBackup(withEvents([event(), timedEvent({ ends_at: '2026-11-23T10:00', deleted_at: '2026-11-06T10:00:00.000Z' })]));
     expect(r).toMatchObject({ ok: true });
     if (r.ok) expect(r.backup.tables.events).toHaveLength(2);
@@ -257,3 +257,35 @@ describe('validateBackup: notes', () => {
   });
 });
 
+
+const journalRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: crypto.randomUUID(), date: '2026-11-30', body: '# 今天', encrypted: false, crypto: null,
+  created_at: '2026-11-30T10:00:00.000Z', updated_at: '2026-11-30T10:00:00.000Z', deleted_at: null, ...over,
+});
+const withJournal = (journal: unknown[]) => ({ ...withTodos([]), tables: { ...withTodos([]).tables, journal } });
+
+describe('validateBackup: journal', () => {
+  it('accepts journal rows and keeps them', () => {
+    const r = validateBackup(withJournal([journalRow(), journalRow({ date: '2026-12-01', deleted_at: '2026-12-02T10:00:00.000Z' })]));
+    expect(r).toMatchObject({ ok: true });
+    if (r.ok) expect(r.backup.tables.journal).toHaveLength(2);
+  });
+  it('rejects an entry that breaks a rule, naming the row and not echoing the value', () => {
+    const r = validateBackup(withJournal([journalRow(), journalRow({ date: 'secret-value' })]));
+    expect(r).toMatchObject({ ok: false, errors: [expect.stringMatching(/^journal\[1\]/)] });
+    expect(errorsOf(r).join()).not.toContain('secret-value');
+  });
+  it('rejects an unknown or server-managed key, and a missing key', () => {
+    for (const bad of [journalRow({ extra: 1 }), journalRow({ user_id: ID }), journalRow({ rev: 1 }), journalRow({ purged_at: null })]) {
+      expect(validateBackup(withJournal([bad]))).toMatchObject({ ok: false, errors: [expect.stringMatching(/^journal\[0\]: unknown field/)] });
+    }
+    for (const k of ['date', 'body', 'encrypted', 'crypto', 'id', 'created_at']) {
+      const { [k]: _gone, ...rest } = journalRow();
+      expect(validateBackup(withJournal([rest])), k).toMatchObject({ ok: false, errors: [expect.stringMatching(/^journal\[0\]/)] });
+    }
+  });
+  it('rejects a duplicate journal id within the file', () => {
+    const j = journalRow();
+    expect(validateBackup(withJournal([j, j]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+  });
+});

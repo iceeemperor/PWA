@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBackup } from '../../src/backup/validate';
 import { validateEventFields } from '../../src/data/validate-event-fields';
 import { validateTodoFields } from '../../src/data/validate-fields';
+import { validateJournalFields } from '../../src/data/validate-journal-fields';
 import { validateNoteFields } from '../../src/data/validate-note-fields';
 import { validateOverrideFields } from '../../src/data/validate-override-fields';
 import { createTestDb, TEST_USER_A as A, type TestDb } from './harness';
@@ -641,6 +642,116 @@ describe('note field rules agree: validateNoteFields, backup validator, push_cha
     await expect(t.pg.query(`insert into notes (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
     await expect(t.pg.query(`insert into notes (id, user_id, kind) values ($1, $2, 'bad')`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
     await expect(t.pg.query(`insert into notes (id, user_id, encrypted) values ($1, $2, true)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+  });
+});
+
+// Journal (stage 5): the same four columns as for notes. JOURNAL_CASES are partial records laid over a good entry.
+const goodJournal = (over: Row = {}): Row => ({ date: '2026-11-30', body: '', encrypted: false, crypto: null, ...over });
+const JOURNAL_CASES: [name: string, over: Row, ok: boolean][] = [
+  ['a normal entry', { date: '2026-11-30', body: '# 今天' }, true],
+  ['an empty body', { date: '2026-11-30', body: '' }, true],
+  ['a leap day', { date: '2028-02-29' }, true],
+  ['the first day', { date: '0001-01-01' }, true],
+  ['the last day of 9999', { date: '9999-12-31' }, true],
+  ['30 February', { date: '2026-02-30' }, false],
+  ['29 February in a common year', { date: '2027-02-29' }, false],
+  ['month 13', { date: '2026-13-01' }, false],
+  ['year 0', { date: '0000-01-01' }, false],
+  ['a date with time', { date: '2026-11-30T08:00' }, false],
+  ['a date with a trailing newline', { date: '2026-11-30\n' }, false],
+  ['a date without zero padding', { date: '2026-1-5' }, false],
+  ['an empty date', { date: '' }, false],
+  ['a null date', { date: null }, false],
+  ['a null body', { body: null }, false],
+  ['encrypted true', { date: '2026-11-30', encrypted: true }, false],
+  ['encrypted null', { encrypted: null }, false],
+  ['crypto set', { date: '2026-11-30', crypto: {} }, false],
+  ['body with U+0000', { date: '2026-11-30', body: 'a\u0000b' }, false],
+];
+// Wrong JSON types: push_change and the client refuse them (the table CHECKs are not asked: a column type does that job).
+const JOURNAL_TYPE_CASES: [name: string, over: Row][] = [
+  ['a numeric date', { date: 20261130 }],
+  ['a numeric body', { body: 5 }],
+  ['encrypted as a string', { encrypted: 'false' }],
+];
+const backupJournalRow = (over: Row): Row => ({
+  id: randomUUID(), created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null, ...goodJournal(over),
+});
+const journalBackupAccepts = (over: Row): boolean =>
+  validateBackup({ format: 'productivity-app-export', version: 1, exported_at: '2026-11-05T12:00:00.000Z', tables: { journal: [backupJournalRow(over)] } }).ok;
+function journalClientAccepts(over: Row): boolean {
+  try {
+    validateJournalFields(goodJournal(over) as never);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** The cases share one database and one date: start each probe from an empty journal (one live entry per date). */
+async function clearJournal(): Promise<void> {
+  await t.asRole('postgres');
+  await t.pg.query('delete from journal');
+}
+async function journalPush(op: Row): Promise<Row> {
+  return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', ['journal', JSON.stringify(op)])).rows[0].r;
+}
+async function journalPushAccepts(over: Row): Promise<boolean> {
+  await clearJournal();
+  await t.asUser(A);
+  try {
+    return (await journalPush({ op_id: randomUUID(), id: randomUUID(), kind: 'insert', base_rev: null, fields: goodJournal(over) })).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+/** An update of a live entry that sits on another date (so no two live entries meet on one date). */
+async function journalUpdateAccepts(over: Row): Promise<boolean> {
+  await clearJournal();
+  await t.asUser(A);
+  const id = randomUUID();
+  const first = await journalPush({ op_id: randomUUID(), id, kind: 'insert', base_rev: null, fields: goodJournal({ date: '2020-01-01' }) });
+  expect(first.status).toBe('applied');
+  try {
+    return (await journalPush({ op_id: randomUUID(), id, kind: 'update', base_rev: first.rev, fields: goodJournal(over) })).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+async function journalRawAccepts(over: Row): Promise<boolean> {
+  await clearJournal();
+  const cols = ['date', 'body', 'encrypted', 'crypto'];
+  try {
+    await t.pg.query(
+      `insert into journal (id, user_id, ${cols.join(', ')}) select $1, $2, ${cols.map((c) => `r.${c}`).join(', ')}
+         from jsonb_populate_record(null::journal, $3::jsonb) r`,
+      [randomUUID(), A, JSON.stringify(goodJournal(over))]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('journal field rules agree: validateJournalFields, backup validator, push_change and the table CHECKs (stage 5)', () => {
+  it.each(JOURNAL_CASES.map((c) => [`${c[0]} → ${c[2] ? 'ok' : 'refused'}`, c] as const))('%s', async (_n, [, over, ok]) => {
+    expect(journalClientAccepts(over), 'validateJournalFields').toBe(ok);
+    expect(journalBackupAccepts(over), 'validateBackup').toBe(ok);
+    expect(await journalPushAccepts(over), 'push_change insert').toBe(ok);
+    expect(await journalUpdateAccepts(over), 'push_change update').toBe(ok);
+    expect(await journalRawAccepts(over), 'table CHECKs').toBe(ok);
+  });
+
+  it.each(JOURNAL_TYPE_CASES)('a wrong type: %s is refused by the client, the backup and push_change', async (_n, over) => {
+    expect(journalClientAccepts(over), 'validateJournalFields').toBe(false);
+    expect(journalBackupAccepts(over), 'validateBackup').toBe(false);
+    expect(await journalPushAccepts(over), 'push_change insert').toBe(false);
+    expect(await journalUpdateAccepts(over), 'push_change update').toBe(false);
+  });
+
+  it('a tombstone with default content passes every journal CHECK; a live row with a bad value does not', async () => {
+    await t.asRole('postgres');
+    await expect(t.pg.query(`insert into journal (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
+    await expect(t.pg.query(`insert into journal (id, user_id) values ($1, $2)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+    await expect(t.pg.query(`insert into journal (id, user_id, date, encrypted) values ($1, $2, '2026-11-30', true)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
   });
 });
 

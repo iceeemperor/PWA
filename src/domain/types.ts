@@ -1,9 +1,9 @@
 // Shared domain types. The synced tables are `todos`, (from stage 2) `events`, (from stage 3) `event_overrides` and
-// (from stage 4) `notes`; the table-keyed helper types below are the extension point for later stages.
+// (from stage 4) `notes`, (from stage 5) `journal`; the table-keyed helper types below are the extension point for later stages.
 
-export type TableName = 'todos' | 'notes' | 'events' | 'event_overrides';
+export type TableName = 'todos' | 'notes' | 'journal' | 'events' | 'event_overrides';
 /** Parents before children: an override follows its event. */
-export const TABLES: readonly TableName[] = ['todos', 'notes', 'events', 'event_overrides'];
+export const TABLES: readonly TableName[] = ['todos', 'notes', 'journal', 'events', 'event_overrides'];
 
 export interface CommonFields {
   id: string;
@@ -103,9 +103,23 @@ export interface NoteFields {
 
 export type NoteRecord = CommonFields & NoteFields;
 
+/**
+ * One day's journal entry. `date` is the day it is for (YYYY-MM-DD, a real day); a user has at most one live entry per
+ * date. `encrypted` is always false and `crypto` always null for now (reserved).
+ */
+export interface JournalFields {
+  date: string;
+  body: string;
+  encrypted: boolean;
+  crypto: null;
+}
+
+export type JournalRecord = CommonFields & JournalFields;
+
 interface FieldsByTable {
   todos: TodoFields;
   notes: NoteFields;
+  journal: JournalFields;
   events: EventFields;
   event_overrides: OverrideFields;
 }
@@ -113,6 +127,7 @@ interface FieldsByTable {
 interface NewFieldsByTable {
   todos: Pick<TodoFields, 'title'> & Partial<Omit<TodoFields, 'title'>>;
   notes: Pick<NoteFields, 'kind'> & Partial<Omit<NoteFields, 'kind'>>;
+  journal: Pick<JournalFields, 'date'> & Partial<Omit<JournalFields, 'date'>>;
   events: Pick<EventFields, 'title' | 'starts_at'> & Partial<Omit<EventFields, 'title' | 'starts_at'>>;
   event_overrides: Pick<OverrideFields, 'event_id' | 'occurrence_date'> & Partial<Omit<OverrideFields, 'event_id' | 'occurrence_date'>>;
 }
