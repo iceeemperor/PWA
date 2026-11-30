@@ -2,9 +2,20 @@
 
 import { RecordExistsError, type Repo } from '../data/repo';
 import type { JournalRecord } from '../domain/types';
-import { MAX_JOURNAL_IDS, journalId } from './journal-id';
+import { journalChain } from './journal-id';
 
 export { JOURNAL_SEPARATOR, mergedPrefix } from './journal-merge';
+
+/** The message of JournalChainFullError. */
+export const JOURNAL_CHAIN_FULL = '这一天的日记已被删除太多次';
+
+/** writeJournal found every id of the day's chain trashed or purged: no entry can be written for that day. */
+export class JournalChainFullError extends Error {
+  constructor() {
+    super(JOURNAL_CHAIN_FULL);
+    this.name = 'JournalChainFullError';
+  }
+}
 
 /** restoreJournal refused: the entry's day already has another live entry here (plan decision 8). */
 export class JournalDateTakenError extends Error {
@@ -18,11 +29,11 @@ const isLive = (r: JournalRecord | undefined): r is JournalRecord => r !== undef
 
 /**
  * Saves the body of the day's entry: updates the live entry (only `body`, with `baseRev`), or creates it under the
- * first free id of the day's chain (findJournalSlot's rule). The live entry is looked for along the whole chain first:
+ * first free id of the day's chain (one with no local record). The live entry is looked for along the whole chain first:
  * a merge settled onto a later id removes the pushed row here (plan decision 4), leaving a free id before the live
  * entry, and creating there would push the whole body to be merged again. Repo.get hides a purged tombstone, so such
  * an id looks free and create throws RecordExistsError: the next id is tried then, the way setOccurrence does, up to
- * the same limit of 20 ids.
+ * the same limit of 20 ids; past them it throws JournalChainFullError.
  */
 export async function writeJournal(
   repo: Repo,
@@ -31,10 +42,8 @@ export async function writeJournal(
   body: string,
   o?: { baseRev?: number },
 ): Promise<JournalRecord> {
-  const ids: string[] = [];
-  for (let n = 0; n < MAX_JOURNAL_IDS; n++) {
-    const id = await journalId(userId, date, n);
-    ids.push(id);
+  const ids = await journalChain(userId, date);
+  for (const id of ids) {
     if (isLive(await repo.get('journal', id))) return repo.update('journal', id, { body }, o);
   }
   for (const id of ids) {
@@ -48,7 +57,7 @@ export async function writeJournal(
       if (isLive(now)) return repo.update('journal', id, { body }, o);
     }
   }
-  throw new Error('这一天的日记已被删除太多次');
+  throw new JournalChainFullError();
 }
 
 /**

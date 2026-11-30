@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { Repo } from '../data/repo';
 import type { JournalRecord } from '../domain/types';
 import { findJournalEntry, journalChain } from '../journal/journal-read';
-import { mergedPrefix, writeJournal } from '../journal/journal-writes';
+import { JournalChainFullError, mergedPrefix, writeJournal } from '../journal/journal-writes';
 import { renderMarkdown, toggleTask } from '../notes/markdown';
 import { initialMode, type NoteOpenMode } from '../notes/open-mode';
 import type { SyncEngine } from '../sync/engine';
@@ -11,7 +11,6 @@ import { useWriteAttempt, WriteError, writeErrorMessage } from './write-error';
 
 export const JOURNAL_REMOTE_NOTICE = '这篇日记在另一台设备上改过，保存后那边的版本会存成冲突副本';
 export const JOURNAL_RESAVED_NOTICE = '这一天的日记已在别处删除，已另存为一篇新日记';
-const TOO_MANY = '这一天的日记已被删除太多次';
 
 export interface JournalEditorProps {
   repo: Repo;
@@ -185,7 +184,7 @@ export function JournalEditor({ repo, engine, userId, date, openMode = AUTO_MODE
       return true;
     } catch (e) {
       failed.current = true;
-      setError(e instanceof Error && e.message === TOO_MANY ? TOO_MANY : writeErrorMessage(e));
+      setError(e instanceof JournalChainFullError ? e.message : writeErrorMessage(e));
       throw e;
     }
   }

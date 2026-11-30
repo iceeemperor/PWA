@@ -133,8 +133,12 @@ export interface Repo {
    * still pending (not failed). The caller resets the sync cursor and syncs.
    */
   discardFailed(seq: number, o?: { resetCursor?: boolean }): Promise<void>;
-  /** Called after every successful write. Returns the unsubscribe function. */
-  onChange(fn: () => void): () => void;
+  /**
+   * Called after every successful write, with the table whose records changed (null when only the queue did:
+   * retryFailed). Optional for the listener's sake: a stand-in Repo may call it without one, which means "unknown".
+   * Returns the unsubscribe function.
+   */
+  onChange(fn: (table?: TableName | null) => void): () => void;
   search(q: string, o?: SearchOptions): Promise<SearchHit[]>;
 }
 
@@ -199,13 +203,13 @@ const STATE_ERRORS = [TrashedRecordError, PurgedRecordError, RecordNotFoundError
 export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
   const now = deps.now ?? (() => new Date());
   const makeId = deps.newId ?? defaultNewId;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(table: TableName | null) => void>();
 
-  function notify(): void {
+  function notify(table: TableName | null): void {
     for (const fn of [...listeners]) {
       // The write already succeeded; a broken listener must not turn it into a failure.
       try {
-        fn();
+        fn(table);
       } catch (e) {
         console.error('Repo onChange listener failed', e);
       }
@@ -241,7 +245,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       if (STATE_ERRORS.some((C) => e instanceof C)) throw e;
       throw new LocalWriteError('Could not save to local storage', { cause: e });
     }
-    if (out.changed) notify();
+    if (out.changed) notify(t);
     return out.result;
   }
 
@@ -372,7 +376,7 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         await tx.done.catch(() => {});
         throw new LocalWriteError('Could not save to local storage', { cause: e });
       }
-      if (count > 0) notify();
+      if (count > 0) notify(null);
       return count;
     },
 
@@ -384,10 +388,12 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         throw new LocalWriteError('Could not save to local storage', { cause });
       }
       tx.done.catch(() => {});
+      let table: TableName | null = null;
       try {
         const queue = tx.objectStore(QUEUE);
         const op = (await queue.get(seq)) as QueuedOp | undefined;
         if (!op) throw new Error(`No queued op ${seq}`);
+        table = op.table;
         if (op.failed === null) throw new Error(`Queued op ${seq} is pending, not failed`);
         await queue.delete(seq);
         const others = ((await queue.getAll()) as QueuedOp[]).some((o) => o.table === op.table && o.id === op.id);
@@ -405,12 +411,12 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         if (e instanceof Error && /^(No queued op|Queued op)/.test(e.message)) throw e;
         throw new LocalWriteError('Could not save to local storage', { cause: e });
       }
-      notify();
+      notify(table);
     },
 
     onChange(fn) {
       // A fresh wrapper per call, so subscribing the same function twice gives two independent subscriptions.
-      const listener = () => fn();
+      const listener = (table: TableName | null) => fn(table);
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

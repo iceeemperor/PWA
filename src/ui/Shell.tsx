@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
+import { deviceToday } from '../domain/time';
 import type { Occurrence } from '../calendar/expand';
 import type { EventRecord } from '../domain/types';
 import type { Services } from '../app/services';
@@ -24,11 +24,6 @@ export interface NotesFilter {
 }
 const NO_FILTER: NotesFilter = { label: null, conflicts: false, archived: false };
 
-const today = (): string => {
-  const tz = deviceTimeZone();
-  return localDateOf(new Date(), isTimeZone(tz) ? tz : 'UTC');
-};
-
 const NAV: { tab: Tab; label: string }[] = [
   { tab: 'todos', label: '待办' },
   { tab: 'calendar', label: '日历' },
@@ -50,10 +45,10 @@ const defaultConfirm = (msg: string) => window.confirm(msg);
 export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const { repo, engine, auth } = services;
   const [tab, setTab] = useState<Tab>('todos');
-  const [day, setDay] = useState(today);
+  const [day, setDay] = useState(deviceToday);
   // The journal page's day: today when the app opens, then wherever the user (or the calendar) moved it. Never moved
   // by the clock, so an entry opened at 23:59 keeps its day past midnight.
-  const [journalDate, setJournalDate] = useState(today);
+  const [journalDate, setJournalDate] = useState(deviceToday);
   // What the event editor shows: a new event's day, an event, or one occurrence of a repeating event.
   const [editing, setEditing] = useState<{ initial: EventRecord | { date: string }; occurrence?: Occurrence } | null>(null);
   // The note the notes page shows: an id, 'new' for a blank one, or none. Set before switching to the 笔记 tab.

@@ -115,6 +115,12 @@ export function localDateOf(instant: Date, tz: string): string {
   return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}`;
 }
 
+/** Today's date (`YYYY-MM-DD`) in the device's zone (UTC when the device reports a zone Intl does not know). */
+export function deviceToday(): string {
+  const tz = deviceTimeZone();
+  return localDateOf(new Date(), isTimeZone(tz) ? tz : 'UTC');
+}
+
 /** The wall-clock time (`HH:mm`) in `tz` at `instant`. */
 export function localTimeOf(instant: Date, tz: string): string {
   const w = wallAt(instant.getTime(), tz);

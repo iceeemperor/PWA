@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Repo } from '../../src/data/repo';
 import type { JournalRecord, QueuedOp } from '../../src/domain/types';
 import { journalId } from '../../src/journal/journal-id';
-import { JournalDateTakenError, mergedPrefix, restoreJournal, writeJournal } from '../../src/journal/journal-writes';
+import { JOURNAL_CHAIN_FULL, JournalChainFullError, JournalDateTakenError, mergedPrefix, restoreJournal, writeJournal } from '../../src/journal/journal-writes';
 import type { CloudClient } from '../../src/sync/cloud';
 import { TEST_USER_A } from '../db/harness';
 import { createDevice, type Device } from '../helpers/device';
@@ -83,7 +83,8 @@ describe('writeJournal', () => {
 
   it('gives up after 20 dead ids', async () => {
     for (let n = 0; n < 20; n++) await putDead(await journalId(U, DAY, n), n % 2 === 0 ? 'purged' : 'trashed');
-    await expect(writeJournal(repo, U, DAY, 'x')).rejects.toThrow('这一天的日记已被删除太多次');
+    await expect(writeJournal(repo, U, DAY, 'x')).rejects.toThrow(new JournalChainFullError());
+    expect(JOURNAL_CHAIN_FULL).toBe('这一天的日记已被删除太多次');
     expect(await queue()).toHaveLength(0);
   });
 });

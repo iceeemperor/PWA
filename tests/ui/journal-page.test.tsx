@@ -2,11 +2,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import { journalId } from '../../src/journal/journal-id';
 import { writeJournal } from '../../src/journal/journal-writes';
-import { JournalPage } from '../../src/ui/JournalPage';
+import { JournalPage, RECENT_RELOAD_MS } from '../../src/ui/JournalPage';
 import { Shell } from '../../src/ui/Shell';
 import { FAKE_USER_ID } from '../helpers/fake-auth';
 import { createTestServices } from '../helpers/ui-services';
@@ -111,4 +111,75 @@ it('the recent list follows a save in the editor', async () => {
   });
   const recent = await screen.findByRole('list', { name: '最近的日记' });
   await waitFor(() => expect(within(recent).getByRole('button')).toHaveTextContent('2026-11-30第一篇'));
+});
+
+describe('the recent list reads the journal only when the list may have changed', () => {
+  const hide = () => {
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    vis.mockRestore();
+  };
+  const journalReads = (list: { mock: { calls: unknown[][] } }) => list.mock.calls.filter((c) => c[0] === 'journal').length;
+
+  async function openWithEntry() {
+    await writeJournal(s.repo, U, '2026-11-29', '昨天');
+    await writeJournal(s.repo, U, '2026-11-30', '第一行\n正文');
+    const list = vi.spyOn(s.repo, 'list');
+    render(<Harness start="2026-11-30" />);
+    const recent = await screen.findByRole('list', { name: '最近的日记' });
+    await waitFor(() => expect(within(recent).getAllByRole('button')).toHaveLength(2));
+    await waitFor(() => expect(journalReads(list)).toBe(1));
+    return { list, recent };
+  }
+
+  it('writes to other tables are ignored', async () => {
+    const { list } = await openWithEntry();
+    await act(async () => {
+      await s.repo.create('todos', { title: '买菜' });
+      await s.repo.create('notes', { kind: 'memo', body: '备忘' });
+    });
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(journalReads(list)).toBe(1);
+  });
+
+  it('an own save keeping the first line reads nothing; a new first line is patched into its row without a read', async () => {
+    const { list, recent } = await openWithEntry();
+    // The day has text, so it opens in preview.
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const b = await screen.findByLabelText('日记');
+    fireEvent.change(b, { target: { value: '第一行\n正文，又写了一些' } });
+    hide();
+    await waitFor(async () => expect((await s.repo.get('journal', await journalId(U, '2026-11-30')))?.body).toBe('第一行\n正文，又写了一些'));
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(journalReads(list)).toBe(1);
+    fireEvent.change(b, { target: { value: '换了标题\n正文' } });
+    hide();
+    await waitFor(() => expect(within(recent).getAllByRole('button')[0]).toHaveTextContent('2026-11-30换了标题'));
+    expect(journalReads(list)).toBe(1);
+  });
+
+  it('deleting the shown day reads the list again', async () => {
+    const { list, recent } = await openWithEntry();
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('button', { name: '删除' }));
+    await waitFor(() => expect(within(recent).getAllByRole('button')).toHaveLength(1));
+    expect(journalReads(list)).toBe(2);
+  });
+
+  it('sync runs read the list at most once every 2 s, after the wait', async () => {
+    const { list } = await openWithEntry();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      await s.engine.sync();
+      await s.engine.sync();
+      await s.engine.sync();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(RECENT_RELOAD_MS - 1));
+    expect(journalReads(list)).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    vi.useRealTimers();
+    await waitFor(() => expect(journalReads(list)).toBe(2));
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(journalReads(list)).toBe(2);
+  });
 });

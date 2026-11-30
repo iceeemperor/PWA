@@ -332,3 +332,13 @@ it('a local write failure shows 保存失败 and keeps the text', async () => {
   expect(await screen.findByText('保存失败')).toBeInTheDocument();
   expect(screen.getByLabelText('日记')).toHaveValue('留着');
 });
+
+it('a day whose 20 ids are all used up says so', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.mocked(writes.writeJournal).mockRejectedValueOnce(new writes.JournalChainFullError());
+  open();
+  fireEvent.change(await box(), { target: { value: '写不进去' } });
+  hide();
+  expect(await screen.findByRole('alert')).toHaveTextContent('这一天的日记已被删除太多次');
+  expect(screen.getByLabelText('日记')).toHaveValue('写不进去');
+});

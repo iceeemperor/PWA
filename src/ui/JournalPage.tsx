@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Services } from '../app/services';
-import { addDays, deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
-import { recentJournal, type JournalSummary } from '../journal/journal-read';
+import { addDays, deviceToday } from '../domain/time';
+import type { JournalRecord } from '../domain/types';
+import { findJournalEntry, journalChain, journalLine, recentJournal, type JournalSummary } from '../journal/journal-read';
 import { readOpenMode } from '../notes/open-mode';
+import type { SyncStatus } from '../sync/engine';
 import { JournalEditor } from './JournalEditor';
 
 export interface JournalPageProps {
@@ -13,11 +15,6 @@ export interface JournalPageProps {
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-const deviceToday = (): string => {
-  const tz = deviceTimeZone();
-  return localDateOf(new Date(), isTimeZone(tz) ? tz : 'UTC');
-};
 
 /** 2026年11月30日 */
 function dayTitle(date: string): string {
@@ -58,23 +55,51 @@ export function JournalPage({ services, date, onDateChange }: JournalPageProps) 
       {userId !== null && (
         <JournalEditor key={date} repo={repo} engine={engine} userId={userId} date={date} openMode={() => readOpenMode(services.db)} />
       )}
-      <RecentJournal services={services} current={date} onOpen={onDateChange} />
+      <RecentJournal services={services} userId={userId} current={date} onOpen={onDateChange} />
     </section>
   );
 }
 
+/** Sync runs re-read the list at most this often (the last run of a burst always gets its read, after the wait). */
+export const RECENT_RELOAD_MS = 2000;
+const RECENT_LIMIT = 30;
+
 /**
- * The 30 latest entries (date and first line). Re-read after local writes and sync runs, one read at a time: a burst
- * of changes while a read runs gives one more read, not one each.
+ * The 30 latest entries (date and first line). The list is read whole only when it may have changed:
+ * - a local journal write (Repo.onChange with 'journal'; other tables are ignored): while this page shows, its editor
+ *   is the only writer, so only the shown day's entry is looked at (the chain's 20 gets). The same entry with the same
+ *   first line (an autosave mid-paragraph) changes nothing; a new first line is patched into its row; the day's entry
+ *   appearing, going or changing id reads the list again, unless the day is older than every row of a full list;
+ * - a sync run (engine events once it is not syncing): pulls can change any day, so the list is read again, at most
+ *   once every RECENT_RELOAD_MS, after the wait (trailing).
+ * Reads run one at a time: changes during a read give one more read, not one each.
  */
-function RecentJournal({ services, current, onOpen }: { services: Services; current: string; onOpen: (d: string) => void }) {
+function RecentJournal({
+  services,
+  userId,
+  current,
+  onOpen,
+}: {
+  services: Services;
+  userId: string | null;
+  current: string;
+  onOpen: (d: string) => void;
+}) {
   const { repo, engine } = services;
   const [rows, setRows] = useState<JournalSummary[] | null>(null);
+  const rowsRef = useRef<JournalSummary[] | null>(null);
+  const currentRef = useRef(current);
+  currentRef.current = current;
 
   useEffect(() => {
     let live = true;
     let running = false;
     let again = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const put = (next: JournalSummary[]) => {
+      rowsRef.current = next;
+      setRows(next);
+    };
     const reload = async () => {
       if (running) {
         again = true;
@@ -85,8 +110,8 @@ function RecentJournal({ services, current, onOpen }: { services: Services; curr
         do {
           again = false;
           try {
-            const next = await recentJournal(repo);
-            if (live) setRows(next);
+            const next = await recentJournal(repo, RECENT_LIMIT);
+            if (live) put(next);
           } catch (e) {
             console.error('Could not read the journal', e);
           }
@@ -95,15 +120,53 @@ function RecentJournal({ services, current, onOpen }: { services: Services; curr
         running = false;
       }
     };
+    const checkDay = async () => {
+      const date = currentRef.current;
+      if (userId === null) return void reload();
+      let found: JournalRecord | null;
+      try {
+        found = await findJournalEntry(repo, await journalChain(userId, date), date);
+      } catch (e) {
+        console.error('Could not read the journal entry', e);
+        return;
+      }
+      const list = rowsRef.current;
+      if (!live) return;
+      // Not read yet (or being read): that read sees this write too, or the next one does.
+      if (list === null || running) return void reload();
+      const shown = list.find((r) => r.date === date);
+      if (found === null) {
+        if (shown !== undefined) void reload();
+        return;
+      }
+      if (shown !== undefined && shown.id === found.id) {
+        const line = journalLine(found.body);
+        if (line !== shown.line) put(list.map((r) => (r === shown ? { ...r, line } : r)));
+        return;
+      }
+      if (shown === undefined && list.length >= RECENT_LIMIT && found.date < list[list.length - 1].date) return;
+      void reload();
+    };
+    const onSync = (st: SyncStatus) => {
+      if (st.state === 'syncing' || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void reload();
+      }, RECENT_RELOAD_MS);
+    };
     void reload();
-    const offRepo = repo.onChange(() => void reload());
-    const offEngine = engine.subscribe(() => void reload());
+    const offRepo = repo.onChange((t) => {
+      // Another table's write (or the queue's alone) cannot change the list; an unknown table might.
+      if (t === 'journal' || t === undefined) void checkDay();
+    });
+    const offEngine = engine.subscribe(onSync);
     return () => {
       live = false;
+      clearTimeout(timer);
       offRepo();
       offEngine();
     };
-  }, [repo, engine]);
+  }, [repo, engine, userId]);
 
   if (rows === null) return null;
   return (

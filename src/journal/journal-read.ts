@@ -3,12 +3,9 @@
 import type { Repo } from '../data/repo';
 import type { JournalRecord } from '../domain/types';
 import { firstLine } from '../notes/markdown';
-import { MAX_JOURNAL_IDS, journalId } from './journal-id';
+import { journalChain } from './journal-id';
 
-/** The ids of the day's chain, n = 0 .. MAX_JOURNAL_IDS - 1 (the ids writeJournal may use for that day). */
-export function journalChain(userId: string, date: string): Promise<string[]> {
-  return Promise.all(Array.from({ length: MAX_JOURNAL_IDS }, (_, n) => journalId(userId, date, n)));
-}
+export { journalChain };
 
 /**
  * The day's live entry, or null: the first live record of the chain (`ids` from journalChain). Every id is read, not
@@ -27,8 +24,8 @@ export interface JournalSummary {
   line: string;
 }
 
-/** The first line of a body, read only from its start (a body can be long). */
-function summaryLine(body: string): string {
+/** The first line of a body as the recent list shows it, read only from its start (a body can be long). */
+export function journalLine(body: string): string {
   const start = body.search(/\S/);
   return start < 0 ? '' : firstLine(body.slice(start, start + 200));
 }
@@ -40,5 +37,5 @@ function summaryLine(body: string): string {
 export async function recentJournal(repo: Pick<Repo, 'list'>, limit = 30): Promise<JournalSummary[]> {
   const all = await repo.list('journal');
   all.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? -1 : 1));
-  return all.slice(0, limit).map((r) => ({ id: r.id, date: r.date, line: summaryLine(r.body) }));
+  return all.slice(0, limit).map((r) => ({ id: r.id, date: r.date, line: journalLine(r.body) }));
 }

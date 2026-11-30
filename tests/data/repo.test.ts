@@ -253,6 +253,7 @@ describe('repo', () => {
     expect(await repo.failedOps()).toEqual([]);
     expect(await repo.pendingCount()).toBe(3);
     expect(fn).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledWith(null);
   });
 
   it('discardFailed removes only that failed op and, when nothing else is queued for the record, the local copy', async () => {
@@ -268,6 +269,7 @@ describe('repo', () => {
     expect(await repo.get('todos', b.id)).toBeDefined();
     expect((await repo.failedOps()).map((o) => o.seq)).toEqual([2]);
     expect(told).toHaveBeenCalledTimes(1);
+    expect(told).toHaveBeenCalledWith('todos');
   });
 
   it('discardFailed keeps the local copy while another op is queued for the record', async () => {
@@ -357,6 +359,15 @@ describe('repo', () => {
     await expect(repo.update('todos', 'nope', { done: true })).rejects.toBeInstanceOf(RecordNotFoundError);
     // One notification per write, each already seeing that write's result.
     expect(await Promise.all(reads)).toEqual([1, 1, 0, 1]);
+  });
+
+  it('onChange tells which table changed (null when only the queue did)', async () => {
+    const fn = vi.fn();
+    repo.onChange(fn);
+    const t = await repo.create('todos', { title: 'a' });
+    await repo.create('notes', { kind: 'memo', body: 'm' });
+    await repo.remove('todos', t.id);
+    expect(fn.mock.calls).toEqual([['todos'], ['notes'], ['todos']]);
   });
 
   it('a throwing listener neither fails the write nor silences the other listeners', async () => {
