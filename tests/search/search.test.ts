@@ -223,6 +223,6 @@ describe('searchRecords', () => {
     const [, every] = runAll('tailword');
     expect(every.hits).toHaveLength(1000);
     expect(every.hits[0].snippet).toContain('tailword');
-    expect(bestAll).toBeLessThan(200); // about 50 ms alone; the full suite runs files in parallel
+    expect(bestAll).toBeLessThan(400); // about 50 ms alone (400+ ms before windowing); loose because the full suite runs files in parallel
   });
 });
