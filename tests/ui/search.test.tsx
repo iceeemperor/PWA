@@ -180,6 +180,69 @@ describe('search box and results', () => {
     expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
     expect(screen.getByLabelText('搜索')).toHaveValue('周报');
     fireEvent.focus(screen.getByLabelText('搜索'));
-    expect(screen.getByRole('region', { name: '搜索结果' })).toBeInTheDocument();
+    // The last result is there at once, before any new search.
+    expect(within(panel()).getByRole('heading', { name: '待办' })).toBeInTheDocument();
+  });
+
+  it('keeps the page mounted under the panel: tab and typed text survive a search and Esc', async () => {
+    await s.repo.create('todos', { title: '写周报' });
+    fakeDebounce();
+    render(<Shell services={s} />);
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    fireEvent.change(screen.getByLabelText('新目标'), { target: { value: '半截目标' } });
+    type('周报');
+    await elapse();
+    await until(() => within(panel()).getByRole('heading', { name: '待办' }));
+    fireEvent.keyDown(screen.getByLabelText('搜索'), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('新目标')).toHaveValue('半截目标');
+    expect(screen.getByLabelText('新目标')).toBeVisible();
+  });
+
+  it('a slow search for an older query does not replace the newer result', async () => {
+    await s.repo.create('todos', { title: '甲事' });
+    await s.repo.create('todos', { title: '乙事' });
+    const real = s.repo.search.bind(s.repo);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    vi.spyOn(s.repo, 'search').mockImplementation(async (q, o) => {
+      const r = await real(q, o);
+      if (q === '甲') await gate;
+      return r;
+    });
+    fakeDebounce();
+    render(<Shell services={s} />);
+    type('甲');
+    await elapse();
+    type('乙');
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /乙事/ }));
+    release();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(within(panel()).getByRole('button', { name: /乙事/ })).toBeInTheDocument();
+    expect(within(panel()).queryByRole('button', { name: /甲事/ })).toBeNull();
+  });
+
+  it('a query change after expanding a group waits the 150 ms again', async () => {
+    for (let i = 0; i < 22; i++) await s.repo.create('todos', { title: `x待办${i}` });
+    fakeDebounce();
+    render(<Shell services={s} />);
+    type('x');
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: '还有 2 条' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: '还有 2 条' }));
+    await until(() => expect(within(panel()).getAllByRole('listitem')).toHaveLength(22));
+    const spy = vi.spyOn(s.repo, 'search');
+    type('x待办1');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(spy).not.toHaveBeenCalled();
+    await elapse(50);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

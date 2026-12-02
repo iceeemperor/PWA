@@ -156,52 +156,55 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
         <main className="content">
           <ExportReminder services={services} onOpenSettings={tab === 'settings' ? undefined : () => setTab('settings')} />
           {showPanel && <SearchResults services={services} query={query} onOpen={openHit} />}
-          {!showPanel && tab === 'todos' && (
-            <TodosPage
-              services={services}
-              onOpenDay={(date) => {
-                setDay(date);
-                setTab('calendar');
-              }}
-            />
-          )}
-          {!showPanel && tab === 'calendar' && (
-            <CalendarPage
-              services={services}
-              day={day}
-              onDayChange={setDay}
-              onNewEvent={(date) => setEditing({ initial: { date } })}
-              onOpenEvent={(e) => setEditing({ initial: e })}
-              onOpenOccurrence={(o) => setEditing({ initial: o.event, occurrence: o })}
-              onOpenJournal={(date) => {
-                setJournalDate(date);
-                setTab('journal');
-              }}
-            />
-          )}
-          {!showPanel && tab === 'journal' && <JournalPage services={services} date={journalDate} onDateChange={setJournalDate} />}
-          {!showPanel && tab === 'memos' && (
-            <MemosPage
-              services={services}
-              onOpenNote={(id) => {
-                setOpenNoteId(id);
-                setTab('notes');
-              }}
-            />
-          )}
-          {!showPanel && tab === 'notes' && (
-            <NotesPage services={services} filter={notesFilter} onFilterChange={setNotesFilter} openId={openNoteId} onOpen={setOpenNoteId} />
-          )}
-          {!showPanel && tab === 'settings' && <Settings services={services} />}
-          {editing && (
-            <EventEditor
-              key={'id' in editing.initial ? `${editing.initial.id}/${editing.occurrence?.occurrenceDate ?? ''}` : editing.initial.date}
-              repo={repo}
-              initial={editing.initial}
-              occurrence={editing.occurrence}
-              onClose={() => setEditing(null)}
-            />
-          )}
+          {/* Hidden, not unmounted, while the search panel shows: clearing the search returns to the page as it was. */}
+          <div hidden={showPanel}>
+            {tab === 'todos' && (
+              <TodosPage
+                services={services}
+                onOpenDay={(date) => {
+                  setDay(date);
+                  setTab('calendar');
+                }}
+              />
+            )}
+            {tab === 'calendar' && (
+              <CalendarPage
+                services={services}
+                day={day}
+                onDayChange={setDay}
+                onNewEvent={(date) => setEditing({ initial: { date } })}
+                onOpenEvent={(e) => setEditing({ initial: e })}
+                onOpenOccurrence={(o) => setEditing({ initial: o.event, occurrence: o })}
+                onOpenJournal={(date) => {
+                  setJournalDate(date);
+                  setTab('journal');
+                }}
+              />
+            )}
+            {tab === 'journal' && <JournalPage services={services} date={journalDate} onDateChange={setJournalDate} />}
+            {tab === 'memos' && (
+              <MemosPage
+                services={services}
+                onOpenNote={(id) => {
+                  setOpenNoteId(id);
+                  setTab('notes');
+                }}
+              />
+            )}
+            {tab === 'notes' && (
+              <NotesPage services={services} filter={notesFilter} onFilterChange={setNotesFilter} openId={openNoteId} onOpen={setOpenNoteId} />
+            )}
+            {tab === 'settings' && <Settings services={services} />}
+            {editing && (
+              <EventEditor
+                key={'id' in editing.initial ? `${editing.initial.id}/${editing.occurrence?.occurrenceDate ?? ''}` : editing.initial.date}
+                repo={repo}
+                initial={editing.initial}
+                occurrence={editing.occurrence}
+                onClose={() => setEditing(null)}
+              />
+            )}
+          </div>
         </main>
       </div>
     </div>

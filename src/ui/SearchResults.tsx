@@ -34,16 +34,20 @@ function Highlighted({ text, ranges }: { text: string; ranges: [number, number][
  * The results of `query`, grouped. Searches 150 ms after the query stops changing; a change to the searched tables or a
  * sync event searches again, merged into the same wait. A result that is no longer the latest search is dropped.
  */
+/** The last result shown per repo, so reopening the panel on the same query shows it at once while a fresh search runs. */
+const lastShown = new WeakMap<object, { query: string; result: SearchResult }>();
+
 export function SearchResults({ services, query, onOpen }: { services: Services; query: string; onOpen: (hit: SearchHit) => void }) {
   const { repo, engine } = services;
-  const [shown, setShown] = useState<{ query: string; result: SearchResult } | null>(null);
-  const [expanded, setExpanded] = useState<ReadonlySet<SearchGroup>>(new Set());
+  const [shown, setShown] = useState<{ query: string; result: SearchResult } | null>(() => {
+    const last = lastShown.get(repo);
+    return last && last.query === query ? last : null;
+  });
+  // Expanded groups belong to the query they were opened on: another query starts collapsed.
+  const [expandedState, setExpanded] = useState<{ query: string; groups: ReadonlySet<SearchGroup> }>({ query, groups: new Set() });
+  const expanded = expandedState.query === query ? expandedState.groups : new Set<SearchGroup>();
   const unlimited = expanded.size > 0;
-  const lastQuery = useRef<string | null>(null);
-
-  useEffect(() => {
-    setExpanded(new Set());
-  }, [query]);
+  const lastQuery = useRef<string | null>(shown ? query : null);
 
   useEffect(() => {
     let live = true;
@@ -54,7 +58,10 @@ export function SearchResults({ services, query, onOpen }: { services: Services;
       const mine = ++seq;
       try {
         const result = await repo.search(query, unlimited ? undefined : { limit: GROUP_LIMIT });
-        if (live && mine === seq) setShown({ query, result });
+        if (live && mine === seq) {
+          setShown({ query, result });
+          lastShown.set(repo, { query, result });
+        }
       } catch (e) {
         console.error('Could not search', e);
       }
@@ -118,7 +125,7 @@ export function SearchResults({ services, query, onOpen }: { services: Services;
               ))}
             </ul>
             {more > 0 && (
-              <button type="button" className="link search-more" onClick={() => setExpanded(new Set(expanded).add(g))}>
+              <button type="button" className="link search-more" onClick={() => setExpanded({ query, groups: new Set(expanded).add(g) })}>
                 还有 {more} 条
               </button>
             )}
