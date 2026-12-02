@@ -149,18 +149,41 @@ describe('searchRecords', () => {
     expect(ids(searchRecords(d, '('))).toEqual([]);
   });
 
-  it('the cache is reused for an unchanged rev, refreshed on a new rev, and drops records that are gone', () => {
+  it('the cache follows the raw text, not rev or updated_at, and drops records that are gone', () => {
     const cache: SearchTextCache = new Map();
     searchRecords(data({ todos: [todo('a', { title: 'old' })] }), 'old', {}, cache);
-    expect(cache.get('a')?.text).toBe('old\n');
-    // same rev and updated_at, different content: the cached text wins
-    expect(ids(searchRecords(data({ todos: [todo('a', { title: 'new' })] }), 'old', {}, cache))).toEqual(['a']);
-    expect(ids(searchRecords(data({ todos: [{ ...todo('a', { title: 'new' }), rev: 2 }] }), 'new', {}, cache))).toEqual(['a']);
-    // a local edit keeps rev but moves updated_at
-    const edited = todo('a', { title: 'newer', updated_at: '2026-11-02T00:00:00.000Z' });
-    expect(ids(searchRecords(data({ todos: [edited] }), 'newer', {}, cache))).toEqual(['a']);
+    expect(cache.get('a')).toEqual({ raw: 'old\n', text: 'old\n' });
+    // identical rev and updated_at, different content: the edit is still seen
+    expect(ids(searchRecords(data({ todos: [todo('a', { title: 'new' })] }), 'new', {}, cache))).toEqual(['a']);
+    expect(ids(searchRecords(data({ todos: [todo('a', { title: 'new' })] }), 'old', {}, cache))).toEqual([]);
+    // unchanged text keeps its entry
+    const entry = cache.get('a');
+    searchRecords(data({ todos: [todo('a', { title: 'new' })] }), 'new', {}, cache);
+    expect(cache.get('a')).toBe(entry);
+    // gone records are dropped on every call, a blank query too
+    searchRecords(data({ todos: [todo('b', { title: 'x' })] }), '', {}, cache);
+    expect([...cache.keys()]).not.toContain('a');
     searchRecords(data({}), 'x', {}, cache);
     expect(cache.size).toBe(0);
+  });
+
+  it('snippet edges never cut a combining mark or a ZWJ emoji', () => {
+    const family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
+    const unit = 'é' + family;
+    for (let pad = 0; pad < 8; pad++) {
+      const body = 'z'.repeat(700 + pad) + unit.repeat(40) + 'NEEDLE' + unit.repeat(40);
+      const hit = searchRecords(data({ journal: [journal('j', { body })] }), 'needle').hits[0];
+      const inner = hit.snippet.replace(/…/g, '');
+      expect(inner).toContain('NEEDLE');
+      expect(/^[́‍\uDC00-\uDFFF]/.test(inner)).toBe(false);
+      expect(/[‍\uD800-\uDBFF]$/.test(inner)).toBe(false);
+      const [[a, b]] = hit.snippetRanges;
+      expect(hit.snippet.slice(a, b)).toBe('NEEDLE');
+    }
+    // the wanted start (10 before the hit) falls between a base and its combining mark
+    const body = 'z'.repeat(900) + 'x'.repeat(8) + 'é' + 'x' + 'NEEDLE' + 'z'.repeat(900);
+    const hit = searchRecords(data({ journal: [journal('j', { body })] }), 'needle').hits[0];
+    expect(/^…́/.test(hit.snippet)).toBe(false);
   });
 
   it('1000 journal entries of a few thousand characters are searched in under 50 ms (cache warm)', () => {
@@ -187,5 +210,19 @@ describe('searchRecords', () => {
     expect(best).toBeLessThan(50);
     // a term in every entry: the limit keeps the work for the shown hits small
     expect(Math.min(...[1, 2, 3].map(() => run('天气')[0]))).toBeLessThan(50);
+    // unlimited (the expanded group): a term in every one of the 1000 entries, the hit late in the text
+    const late = data({ journal: entries.map((e) => ({ ...e, body: e.body + ' ' + para.repeat(5) + 'tailword' })) });
+    const lateCache: SearchTextCache = new Map();
+    const runAll = (q: string) => {
+      const t0 = performance.now();
+      const res = searchRecords(late, q, undefined, lateCache);
+      return [performance.now() - t0, res] as const;
+    };
+    runAll('tailword');
+    const bestAll = Math.min(...[1, 2, 3].map(() => runAll('tailword')[0]));
+    const [, every] = runAll('tailword');
+    expect(every.hits).toHaveLength(1000);
+    expect(every.hits[0].snippet).toContain('tailword');
+    expect(bestAll).toBeLessThan(200); // about 50 ms alone; the full suite runs files in parallel
   });
 });

@@ -10,6 +10,15 @@ export function queryTerms(q: string): string[] {
 
 let segmenter: Intl.Segmenter | null = null;
 
+/** The start offset of every grapheme of `text`, then `text.length`: the places a cut does not split a character. */
+export function graphemeBounds(text: string): number[] {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const out: number[] = [];
+  for (const { index } of segmenter.segment(text)) out.push(index);
+  out.push(text.length);
+  return out;
+}
+
 /**
  * Where the terms occur in `text`, as half-open [start, end) ranges of the ORIGINAL text, sorted, overlaps merged.
  * The text is normalized grapheme by grapheme so a match in the normalized text maps back to the original characters
