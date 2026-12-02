@@ -150,10 +150,13 @@ function Upcoming({
   // A new target opens its editor (and 显示已完成 for a done one) in this very render, so the first commit has the row.
   const [seenSeq, setSeenSeq] = useState<number | null>(null);
   const scrollTo = useRef<string | null>(null);
+  // The todo a search hit opened. One that 近期 does not list (due after its 14 days) is shown on top while it is edited.
+  const [pinned, setPinned] = useState<string | null>(null);
   if (target && target.seq !== seenSeq) {
     setSeenSeq(target.seq);
     if (target.done) setShowDone(true);
     setEditing(target.id);
+    setPinned(target.id);
     scrollTo.current = target.id;
   }
 
@@ -217,25 +220,38 @@ function Upcoming({
   );
   const byId = new Map(todos.map((t) => [t.id, t]));
   const openCount = agenda.groups.reduce((n, g) => n + g.items.length, 0);
+  const isTodo = (id: string) => (i: AgendaItem) => i.source === 'todo' && i.id === id;
+  const listed = (id: string) => agenda.groups.some((g) => g.items.some(isTodo(id))) || agenda.done.some(isTodo(id));
+  const pinnedTodo = pinned !== null && editing === pinned && !listed(pinned) ? byId.get(pinned) : undefined;
+
+  // The first list is still the empty one from before the read; after it, a todo being edited that is not there any more
+  // (deleted elsewhere meanwhile) leaves nothing pending, so it cannot pop open by itself if it comes back.
+  const firstTodos = useRef(todos);
+  useEffect(() => {
+    if (todos === firstTodos.current || editing === null || todos.some((t) => t.id === editing)) return;
+    setEditing(null);
+    setPinned(null);
+    scrollTo.current = null;
+  }, [todos, editing]);
+
+  const editorRow = (todo: TodoRecord, key: string) => (
+    <li
+      key={key}
+      className="agenda-item editing"
+      ref={(el) => {
+        if (el && scrollTo.current === todo.id) {
+          scrollTo.current = null;
+          el.scrollIntoView({ block: 'center' });
+        }
+      }}
+    >
+      <TodoEditor todo={todo} repo={repo} onClose={() => setEditing(null)} />
+    </li>
+  );
 
   const row = (item: AgendaItem) => {
     const todo = item.source === 'todo' ? byId.get(item.id) : undefined;
-    if (todo && editing === item.id) {
-      return (
-        <li
-          key={rowKey(item)}
-          className="agenda-item editing"
-          ref={(el) => {
-            if (el && scrollTo.current === item.id) {
-              scrollTo.current = null;
-              el.scrollIntoView({ block: 'center' });
-            }
-          }}
-        >
-          <TodoEditor todo={todo} repo={repo} onClose={() => setEditing(null)} />
-        </li>
-      );
-    }
+    if (todo && editing === item.id) return editorRow(todo, rowKey(item));
     return (
       <AgendaRow
         key={rowKey(item)}
@@ -286,6 +302,11 @@ function Upcoming({
       </div>
       {modeLoaded && (
         <>
+          {pinnedTodo && (
+            <section className="agenda-group">
+              <ul className="agenda-list">{editorRow(pinnedTodo, `pinned-${pinnedTodo.id}`)}</ul>
+            </section>
+          )}
           {openCount === 0 ? (
             <p className="muted empty">近期没有待办</p>
           ) : (

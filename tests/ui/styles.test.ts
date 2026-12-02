@@ -111,3 +111,10 @@ it('the notes page keeps 44px touch targets, and a preview checkbox is itself a 
   const page = css.slice(css.indexOf('/* Notes page'));
   for (const m of page.matchAll(/min-height:\s*(\d+)px/g)) expect(Number(m[1])).toBeGreaterThanOrEqual(44);
 });
+
+it("hides the browser's own clear button in the search box (ours is ×)", () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  const body = ruleBody(css, '.searchbox-input::-webkit-search-cancel-button');
+  expect(body).toMatch(/-webkit-appearance:\s*none/);
+  expect(body).toMatch(/(?:^|[;\s])appearance:\s*none/);
+});

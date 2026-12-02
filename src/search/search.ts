@@ -1,3 +1,5 @@
+import { eventDate } from '../agenda/agenda';
+import { deviceTimeZone } from '../domain/time';
 import { firstLine } from '../notes/markdown';
 import type { EventRecord, JournalRecord, NoteRecord, TableName, TodoRecord } from '../domain/types';
 import { graphemeBounds, highlightRanges, normalize, queryTerms } from './normalize';
@@ -15,7 +17,10 @@ export interface SearchHit {
   snippet: string;
   snippetRanges: [number, number][];
   updated_at: string;
-  /** An event's start date (YYYY-MM-DD) or a journal entry's date; null for the others. */
+  /**
+   * An event's start date (YYYY-MM-DD; a timed one's in the device zone, the day the calendar shows it on) or a journal
+   * entry's date; null for the others.
+   */
   date: string | null;
   status: 'done' | 'archived' | null;
 }
@@ -23,6 +28,8 @@ export interface SearchHit {
 export interface SearchOptions {
   /** At most this many hits per group (totals still count all). Default: no limit. */
   limit?: number;
+  /** The zone a timed event's start date is taken in. Default: the device's. */
+  tz?: string;
 }
 
 /** The live (not trashed, not purged) records of the searched tables. */
@@ -63,18 +70,19 @@ interface Entry {
   /** The searched fields of plan decision 1, the title (or date) first; the rest is the snippet text. */
   fields: string[];
   title: () => string;
-  date: string | null;
+  /** Worked out for shown hits only (an event's needs its zone). */
+  date: () => string | null;
   status: 'done' | 'archived' | null;
 }
 
-function entries(data: SearchData): Entry[] {
+function entries(data: SearchData, tz: string): Entry[] {
   const out: Entry[] = [];
   for (const r of data.todos) {
     out.push({
       table: 'todos', id: r.id, group: r.kind, updated_at: r.updated_at,
       fields: [r.title, r.note, ...stepTexts(r.steps)],
       title: () => r.title,
-      date: null, status: r.done ? 'done' : null,
+      date: () => null, status: r.done ? 'done' : null,
     });
   }
   for (const r of data.events) {
@@ -82,7 +90,7 @@ function entries(data: SearchData): Entry[] {
       table: 'events', id: r.id, group: 'event', updated_at: r.updated_at,
       fields: [r.title, r.note],
       title: () => r.title,
-      date: r.starts_at.slice(0, 10), status: null,
+      date: () => eventDate(r, tz), status: null,
     });
   }
   for (const r of data.notes) {
@@ -91,7 +99,7 @@ function entries(data: SearchData): Entry[] {
       fields: [r.title, r.body, ...stepTexts(r.checklist), ...r.labels],
       // A memo, and a note without a title, are shown by the first line of the body.
       title: () => (r.kind === 'note' && r.title.trim() !== '' ? r.title : firstLine(r.body, SNIPPET_LENGTH)),
-      date: null, status: r.archived ? 'archived' : null,
+      date: () => null, status: r.archived ? 'archived' : null,
     });
   }
   for (const r of data.journal) {
@@ -99,7 +107,7 @@ function entries(data: SearchData): Entry[] {
       table: 'journal', id: r.id, group: 'journal', updated_at: r.updated_at,
       fields: [r.date, r.body],
       title: () => r.date,
-      date: r.date, status: null,
+      date: () => r.date, status: null,
     });
   }
   return out;
@@ -174,7 +182,7 @@ function buildSnippet(body: string, terms: string[], hit: number): { snippet: st
  */
 export function searchRecords(data: SearchData, q: string, o?: SearchOptions, cache?: SearchTextCache): SearchResult {
   const totals = Object.fromEntries(SEARCH_GROUPS.map((g) => [g, 0])) as Record<SearchGroup, number>;
-  const all = entries(data);
+  const all = entries(data, o?.tz ?? deviceTimeZone());
   if (cache && cache.size > 0) {
     const live = new Set(all.map((e) => e.id));
     for (const id of [...cache.keys()]) if (!live.has(id)) cache.delete(id);
@@ -216,7 +224,7 @@ export function searchRecords(data: SearchData, q: string, o?: SearchOptions, ca
       const { snippet, ranges } = buildSnippet(raw.slice(e.fields[0].length + 1), terms, first < 0 ? -1 : first - bodyAt);
       hits.push({
         table: e.table, id: e.id, group: g, title, titleRanges: highlightRanges(title, terms),
-        snippet, snippetRanges: ranges, updated_at: e.updated_at, date: e.date, status: e.status,
+        snippet, snippetRanges: ranges, updated_at: e.updated_at, date: e.date(), status: e.status,
       });
     }
   }

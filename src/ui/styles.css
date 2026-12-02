@@ -1814,6 +1814,11 @@ button.restore {
   background: var(--card);
   color: var(--text);
 }
+/* Our × is the clear button: Chromium would draw its own next to it. */
+.searchbox-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .searchbox-clear {
   position: absolute;
   right: 4px;

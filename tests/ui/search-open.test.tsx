@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
+import { addDays, deviceToday } from '../../src/domain/time';
 import { Shell } from '../../src/ui/Shell';
 import { createTestServices } from '../helpers/ui-services';
 
@@ -224,5 +225,125 @@ describe('opening a search hit', () => {
     await until(() => screen.getByRole('button', { name: '写周报' }));
     await elapse(0);
     expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+  });
+});
+
+describe('leaving the search panel by other ways', () => {
+  it('a nav tap, 去导出 and the conflict 查看 close the panel and show their page', async () => {
+    await s.repo.create('todos', { title: '写周报' });
+    const base = s.engine.status();
+    vi.spyOn(s.engine, 'status').mockReturnValue({ ...base, notices: { copies: 1, lost: 0 } });
+    fakeTimers();
+    render(<Shell services={s} />);
+    const showPanel = async () => {
+      fireEvent.change(box(), { target: { value: box().getAttribute('value') === '周报' ? '周报 ' : '周报' } });
+      await elapse();
+      await until(() => within(panel()).getByRole('button', { name: /写周报/ }));
+    };
+
+    await showPanel();
+    fireEvent.click(nav('日历'));
+    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+    expect(nav('日历')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: '今天' })).toBeVisible();
+    expect(box()).toHaveValue('周报');
+
+    await showPanel();
+    await until(() => screen.getByRole('button', { name: '去导出' }));
+    fireEvent.click(screen.getByRole('button', { name: '去导出' }));
+    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+    expect(nav('设置')).toHaveAttribute('aria-current', 'page');
+
+    await showPanel();
+    fireEvent.click(screen.getByRole('button', { name: '查看' }));
+    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+    expect(nav('笔记')).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('a nav tap wins over a slow event hit opened just before', async () => {
+    await s.repo.create('events', { title: '体检', starts_at: '2026-11-20', all_day: true });
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.change(box(), { target: { value: '体检' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /体检/ }));
+    fireEvent.click(within(panel()).getByRole('button', { name: /体检/ }));
+    // The event read is still in flight.
+    fireEvent.click(nav('日记'));
+    await elapse(0);
+    await elapse(0);
+    expect(nav('日记')).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('dialog', { name: '编辑事项' })).toBeNull();
+  });
+
+  it('Esc in the search box does not cancel a memo being edited behind the panel', async () => {
+    await s.repo.create('notes', { kind: 'memo', body: '买牛奶' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('牛奶', /买牛奶/);
+    await until(() => screen.getByLabelText('备忘内容'));
+    fireEvent.change(screen.getByLabelText('备忘内容'), { target: { value: '买牛奶 还没保存' } });
+    fireEvent.focus(box());
+    expect(panel()).toBeInTheDocument();
+    fireEvent.keyDown(box(), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+    expect(screen.getByLabelText('备忘内容')).toHaveValue('买牛奶 还没保存');
+  });
+
+  it('a non-event hit closes an event editor left open', async () => {
+    await s.repo.create('events', { title: '体检 预约', starts_at: '2026-11-20', all_day: true });
+    await s.repo.create('notes', { kind: 'note', title: '预约 笔记' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('预约', /体检/);
+    await until(() => screen.getByRole('dialog', { name: '编辑事项' }));
+    await openHit('预约', /预约 笔记/);
+    await until(() => expect(screen.getByLabelText('标题')).toHaveValue('预约 笔记'));
+    expect(screen.queryByRole('dialog', { name: '编辑事项' })).toBeNull();
+  });
+});
+
+describe('hits outside the default views', () => {
+  it('a todo due beyond the 近期 window opens in its editor and is scrolled to', async () => {
+    await s.repo.create('todos', { title: '远期 周报', due_date: addDays(deviceToday(), 30) });
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('周报', /远期 周报/);
+    await until(() => expect(within(screen.getByRole('form', { name: '编辑待办' })).getByLabelText('标题')).toHaveValue('远期 周报'));
+    expect(scrolled.mock.contexts.at(-1)).toBe(screen.getByRole('form', { name: '编辑待办' }).closest('li'));
+  });
+
+  it('a todo deleted after the search leaves nothing pending: restoring it later does not pop its editor open', async () => {
+    const t = await s.repo.create('todos', { title: '写周报' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.click(nav('日历'));
+    fireEvent.change(box(), { target: { value: '周报' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /写周报/ }));
+    fireEvent.click(within(panel()).getByRole('button', { name: /写周报/ }));
+    await act(async () => {
+      await s.repo.remove('todos', t.id);
+    });
+    await until(() => expect(screen.getByText('近期没有待办')).toBeInTheDocument());
+    await act(async () => {
+      await s.repo.restore('todos', t.id);
+    });
+    await until(() => screen.getByRole('button', { name: '写周报' }));
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+  });
+
+  it('a timed event opens the calendar on its day in the device zone, and its hit shows that day', async () => {
+    // 23:30 in New York is 12:30 the next day in Shanghai (the test device zone).
+    await s.repo.create('events', { title: '越洋 电话', all_day: false, starts_at: '2026-11-20T23:30', tz: 'America/New_York' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.change(box(), { target: { value: '越洋' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /越洋 电话/ }));
+    expect(within(panel()).getByRole('button', { name: /越洋 电话/ })).toHaveTextContent('2026-11-21');
+    fireEvent.click(within(panel()).getByRole('button', { name: /越洋 电话/ }));
+    await until(() => screen.getByRole('dialog', { name: '编辑事项' }));
+    expect(screen.getByRole('heading', { name: '11月21日' })).toBeInTheDocument();
   });
 });

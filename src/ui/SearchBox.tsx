@@ -22,7 +22,9 @@ export function SearchBox({
         onFocus={onFocus}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
+            // Only the search: an editor hidden behind the panel listens for Escape on the document and would cancel.
             e.preventDefault();
+            e.stopPropagation();
             onClear();
           }
         }}

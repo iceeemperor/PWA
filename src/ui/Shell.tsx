@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { deviceToday } from '../domain/time';
+import { eventDate } from '../agenda/agenda';
+import { deviceTimeZone, deviceToday } from '../domain/time';
 import type { Occurrence } from '../calendar/expand';
 import type { EventRecord } from '../domain/types';
 import type { SearchHit } from '../data/repo';
@@ -70,6 +71,14 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   });
   const journalDate = journal.date;
   const setJournalDate = (date: string) => setJournal({ date, setOn: deviceToday() });
+  /** Shows a page by a way other than a search hit: the navigation, a banner link. */
+  function showPage(next: Tab) {
+    // The page would stay hidden behind the result panel (the query is kept), and a slow hit read must not pull the
+    // user away again.
+    setPanelOpen(false);
+    hitSeq.current++;
+    setTab(next);
+  }
   function openTab(next: Tab) {
     // A page opened from the navigation shows no search hit, so coming back to 待办 or 备忘 does not jump again.
     setTodoFocus(undefined);
@@ -78,7 +87,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
       const today = deviceToday();
       if (today !== journal.date) setJournal({ date: today, setOn: today });
     }
-    setTab(next);
+    showPage(next);
   }
   // What the event editor shows: a new event's day, an event, or one occurrence of a repeating event.
   const [editing, setEditing] = useState<{ initial: EventRecord | { date: string }; occurrence?: Occurrence } | null>(null);
@@ -100,6 +109,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   async function openHit(hit: SearchHit) {
     setPanelOpen(false);
     const seq = ++hitSeq.current;
+    // An event editor left open would sit over the other page.
+    if (hit.group !== 'event') setEditing(null);
     switch (hit.group) {
       case 'todo':
       case 'goal':
@@ -118,7 +129,9 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
         const event = await stillThere(repo.get('events', hit.id));
         // Another hit opened meanwhile wins.
         if (seq !== hitSeq.current) return;
-        if (hit.date) setDay(hit.date);
+        // The day the calendar shows it on (a timed event's start in the device zone), as the hit's label says.
+        const date = event ? eventDate(event, deviceTimeZone()) : hit.date;
+        if (date) setDay(date);
         // The event itself: a repeating one opens its series.
         if (event) setEditing({ initial: event });
         setTab('calendar');
@@ -200,7 +213,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               // Unmounting an open editor saves what it holds, as when leaving it any other way.
               setOpenNoteId(null);
               setNotesFilter({ label: null, conflicts: true, archived: false });
-              setTab('notes');
+              showPage('notes');
             }}
             onDismiss={(kind) => engine.dismissNotices(kind)}
           />
@@ -209,7 +222,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
           </button>
         </header>
         <main className="content">
-          <ExportReminder services={services} onOpenSettings={tab === 'settings' ? undefined : () => setTab('settings')} />
+          <ExportReminder services={services} onOpenSettings={tab === 'settings' ? undefined : () => showPage('settings')} />
           {showPanel && <SearchResults services={services} query={query} onOpen={(hit) => void openHit(hit)} />}
           {/* Hidden, not unmounted, while the search panel shows: clearing the search returns to the page as it was. */}
           <div hidden={showPanel}>

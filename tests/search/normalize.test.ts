@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { highlightRanges, normalize, queryTerms } from '../../src/search/normalize';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { graphemeBounds, highlightRanges, normalize, queryTerms } from '../../src/search/normalize';
 
 describe('normalize', () => {
   it('NFKC and lower case make full-width, half-width and case the same', () => {
@@ -30,5 +30,29 @@ describe('highlightRanges', () => {
   it('has nothing to mark for no terms or no text', () => {
     expect(highlightRanges('abc', [])).toEqual([]);
     expect(highlightRanges('', ['a'])).toEqual([]);
+  });
+});
+
+describe('without Intl.Segmenter (older browsers)', () => {
+  const real = Object.getOwnPropertyDescriptor(Intl, 'Segmenter');
+  afterEach(() => {
+    if (real) Object.defineProperty(Intl, 'Segmenter', real);
+  });
+  /** The module loaded afresh (no segmenter made yet) in a browser without Intl.Segmenter. */
+  async function withoutSegmenter() {
+    vi.resetModules();
+    Object.defineProperty(Intl, 'Segmenter', { value: undefined, configurable: true, writable: true });
+    return import('../../src/search/normalize');
+  }
+
+  it('graphemeBounds falls back to code points, never splitting a surrogate pair', async () => {
+    const m = await withoutSegmenter();
+    expect(m.graphemeBounds('a😀b')).toEqual([0, 1, 3, 4]);
+    expect(m.graphemeBounds('')).toEqual([0]);
+  });
+
+  it('highlightRanges still maps matches onto the original text', async () => {
+    const m = await withoutSegmenter();
+    expect(m.highlightRanges('看ＡＢＣ😀abc', ['abc'])).toEqual([[1, 4], [6, 9]]);
   });
 });

@@ -78,6 +78,24 @@ describe('search box and results', () => {
     expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
   });
 
+  it('a search that fails says so in the panel; the next one that works shows its results', async () => {
+    await s.repo.create('todos', { title: '写周报' });
+    const real = s.repo.search.bind(s.repo);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const search = vi.spyOn(s.repo, 'search').mockRejectedValueOnce(new Error('boom'));
+    fakeDebounce();
+    render(<Shell services={s} />);
+    type('周报');
+    await elapse();
+    await until(() => expect(within(panel()).getByText('搜索出错了，请重试')).toBeInTheDocument());
+    expect(errors).toHaveBeenCalled();
+    search.mockImplementation(real);
+    type('写周报');
+    await elapse();
+    await until(() => within(panel()).getByRole('heading', { name: '待办' }));
+    expect(within(panel()).queryByText('搜索出错了，请重试')).toBeNull();
+  });
+
   it('a query of only spaces shows no panel', async () => {
     render(<Shell services={s} />);
     type('   ');

@@ -48,6 +48,8 @@ export function SearchResults({ services, query, onOpen }: { services: Services;
   const expanded = expandedState.query === query ? expandedState.groups : new Set<SearchGroup>();
   const unlimited = expanded.size > 0;
   const lastQuery = useRef<string | null>(shown ? query : null);
+  // The latest search failed: said in the panel until one works.
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -60,10 +62,12 @@ export function SearchResults({ services, query, onOpen }: { services: Services;
         const result = await repo.search(query, unlimited ? undefined : { limit: GROUP_LIMIT });
         if (live && mine === seq) {
           setShown({ query, result });
+          setFailed(false);
           lastShown.set(repo, { query, result });
         }
       } catch (e) {
         console.error('Could not search', e);
+        if (live && mine === seq) setFailed(true);
       }
     };
     const schedule = (delay: number) => {
@@ -85,6 +89,13 @@ export function SearchResults({ services, query, onOpen }: { services: Services;
     };
   }, [repo, engine, query, unlimited]);
 
+  if (failed) {
+    return (
+      <section className="search-results" aria-label="搜索结果">
+        <p className="empty">搜索出错了，请重试</p>
+      </section>
+    );
+  }
   if (!shown) return <section className="search-results" aria-label="搜索结果" />;
   const { hits, totals } = shown.result;
   if (hits.length === 0 && shown.query === query) {

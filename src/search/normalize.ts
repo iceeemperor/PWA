@@ -10,11 +10,27 @@ export function queryTerms(q: string): string[] {
 
 let segmenter: Intl.Segmenter | null = null;
 
+/**
+ * The graphemes of `text` with their start offsets. Without Intl.Segmenter (older browsers) each code point counts as
+ * one: a combining mark or an emoji sequence may then be cut, a surrogate pair never is.
+ */
+function* segments(text: string): Generator<{ segment: string; index: number }> {
+  if (typeof Intl.Segmenter !== 'function') {
+    let index = 0;
+    for (const segment of text) {
+      yield { segment, index };
+      index += segment.length;
+    }
+    return;
+  }
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  yield* segmenter.segment(text);
+}
+
 /** The start offset of every grapheme of `text`, then `text.length`: the places a cut does not split a character. */
 export function graphemeBounds(text: string): number[] {
-  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const out: number[] = [];
-  for (const { index } of segmenter.segment(text)) out.push(index);
+  for (const { index } of segments(text)) out.push(index);
   out.push(text.length);
   return out;
 }
@@ -28,12 +44,11 @@ export function graphemeBounds(text: string): number[] {
 export function highlightRanges(text: string, terms: string[]): [number, number][] {
   const wanted = terms.filter((t) => t !== '');
   if (text === '' || wanted.length === 0) return [];
-  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   let norm = '';
   // For each code unit of the normalized text: the original [start, end) of the grapheme it came from.
   const starts: number[] = [];
   const ends: number[] = [];
-  for (const { segment, index } of segmenter.segment(text)) {
+  for (const { segment, index } of segments(text)) {
     const n = normalize(segment);
     const end = index + segment.length;
     for (let i = 0; i < n.length; i++) {

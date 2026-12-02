@@ -186,6 +186,38 @@ describe('searchRecords', () => {
     expect(/^…́/.test(hit.snippet)).toBe(false);
   });
 
+  it("a timed event's date is its start day in the device zone; all-day and zone-less ones keep their own", () => {
+    const d = data({
+      events: [
+        event('ny', { title: 'k', all_day: false, starts_at: '2026-11-20T23:30', tz: 'America/New_York' }),
+        event('ad', { title: 'k', starts_at: '2026-11-20', updated_at: '2026-10-01T00:00:00.000Z' }),
+      ],
+    });
+    const dates = (tz?: string) => Object.fromEntries(searchRecords(d, 'k', { tz }).hits.map((h) => [h.id, h.date]));
+    expect(dates('Asia/Shanghai')).toEqual({ ny: '2026-11-21', ad: '2026-11-20' });
+    expect(dates('America/New_York')).toEqual({ ny: '2026-11-20', ad: '2026-11-20' });
+    // Without a zone: the device's (Asia/Shanghai in the tests).
+    expect(dates()).toEqual({ ny: '2026-11-21', ad: '2026-11-20' });
+  });
+
+  it('a 300-character query over 1000 long entries returns quickly and finds only what holds all its words', () => {
+    const para = '今天的天气不错，去公园散步，然后写了一点代码 and some english words about the weather. ';
+    const entries = Array.from({ length: 1000 }, (_, i) => journal(`j${i}`, { date: `2024-01-01`, body: para.repeat(40) }));
+    entries[7] = { ...entries[7], body: entries[7].body + 'x'.repeat(300) };
+    const d = data({ journal: entries });
+    const cache: SearchTextCache = new Map();
+    searchRecords(d, 'warm', { limit: 20 }, cache);
+    const long = 'x'.repeat(300);
+    const t0 = performance.now();
+    const r = searchRecords(d, long, { limit: 20 }, cache);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(ids(r)).toEqual(['j7']);
+    const t1 = performance.now();
+    const none = searchRecords(d, 'y'.repeat(150) + ' ' + 'z'.repeat(149), { limit: 20 }, cache);
+    expect(performance.now() - t1).toBeLessThan(500);
+    expect(none.hits).toEqual([]);
+  });
+
   it('1000 journal entries of a few thousand characters are searched in under 50 ms (cache warm)', () => {
     const para = '今天的天气不错，去公园散步，然后写了一点代码 and some english words about the weather. ';
     const entries = Array.from({ length: 1000 }, (_, i) =>
