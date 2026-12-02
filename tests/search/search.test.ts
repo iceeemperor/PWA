@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest';
+import type { EventRecord, JournalRecord, NoteRecord, TodoRecord } from '../../src/domain/types';
+import { SEARCH_GROUPS, searchRecords, type SearchData, type SearchTextCache } from '../../src/search/search';
+
+const base = (id: string, updated = '2026-11-01T00:00:00.000Z') => ({
+  id,
+  user_id: 'u',
+  created_at: updated,
+  updated_at: updated,
+  rev: 1,
+  deleted_at: null,
+  purged_at: null,
+});
+const todo = (id: string, f: Partial<TodoRecord> = {}): TodoRecord => ({
+  ...base(id, f.updated_at), kind: 'todo', title: 't', done: false, priority: 'normal', due_date: null, note: '', steps: [], ...f,
+});
+const event = (id: string, f: Partial<EventRecord> = {}): EventRecord => ({
+  ...base(id, f.updated_at), title: 'e', all_day: true, starts_at: '2026-11-20', ends_at: null, tz: null, note: '',
+  important: false, done: false, rrule: null, ...f,
+});
+const note = (id: string, f: Partial<NoteRecord> = {}): NoteRecord => ({
+  ...base(id, f.updated_at), kind: 'note', title: '', body: '', checklist: [], color: null, pinned: false, labels: [],
+  archived: false, origin: null, encrypted: false, crypto: null, ...f,
+});
+const journal = (id: string, f: Partial<JournalRecord> = {}): JournalRecord => ({
+  ...base(id, f.updated_at), date: '2026-11-30', body: '', encrypted: false, crypto: null, ...f,
+});
+const data = (d: Partial<SearchData>): SearchData => ({ todos: [], events: [], notes: [], journal: [], ...d });
+const ids = (r: { hits: { id: string }[] }) => r.hits.map((h) => h.id);
+
+describe('searchRecords', () => {
+  it('every term must appear, in any field of the record', () => {
+    const d = data({ todos: [todo('a', { title: '周报', note: '周五交' })] });
+    expect(ids(searchRecords(d, '周报 周五'))).toEqual(['a']);
+    expect(ids(searchRecords(d, '周报 周六'))).toEqual([]);
+  });
+
+  it('full-width, half-width and case all match', () => {
+    const d = data({ todos: [todo('a', { title: 'ＰＷＡ 部署' })] });
+    for (const q of ['pwa', 'Pwa', 'ｐｗａ']) expect(ids(searchRecords(d, q))).toEqual(['a']);
+    expect(searchRecords(d, 'pwa').hits[0].titleRanges).toEqual([[0, 3]]);
+  });
+
+  it('searches the fields of decision 1 and nothing else', () => {
+    const d = data({
+      todos: [
+        todo('goal', { kind: 'goal', title: 'x', steps: [{ id: 's', text: 'stepword', done: false }] }),
+        todo('prio', { title: 'plain', priority: 'high' }),
+      ],
+      events: [event('ev', { note: 'eventnote' })],
+      notes: [
+        note('memo', { kind: 'memo', body: 'memobody' }),
+        note('n-title', { title: 'notetitle' }),
+        note('n-body', { body: 'notebody' }),
+        note('n-check', { checklist: [{ id: 'c', text: 'checkword', done: false }] }),
+        note('n-label', { labels: ['labelword'] }),
+      ],
+      journal: [journal('j', { body: 'journalbody' })],
+    });
+    const hit = (q: string) => ids(searchRecords(d, q));
+    expect(hit('stepword')).toEqual(['goal']);
+    expect(hit('eventnote')).toEqual(['ev']);
+    expect(hit('memobody')).toEqual(['memo']);
+    expect(hit('notetitle')).toEqual(['n-title']);
+    expect(hit('notebody')).toEqual(['n-body']);
+    expect(hit('checkword')).toEqual(['n-check']);
+    expect(hit('labelword')).toEqual(['n-label']);
+    expect(hit('journalbody')).toEqual(['j']);
+    expect(hit('2026-11-30')).toEqual(['j']);
+    expect(hit('high')).toEqual([]);
+    expect(hit('2026-11-20')).toEqual([]); // an event's start is not searched text
+  });
+
+  it('groups in the fixed order, newest first inside a group, with totals and the per-group limit', () => {
+    const d = data({
+      journal: [journal('j', { body: 'k' })],
+      notes: [note('n1', { body: 'k' }), note('m', { kind: 'memo', body: 'k' })],
+      events: [event('ev', { title: 'k' })],
+      todos: [
+        todo('g', { kind: 'goal', title: 'k' }),
+        todo('t1', { title: 'k', updated_at: '2026-11-01T00:00:00.000Z' }),
+        todo('t2', { title: 'k', updated_at: '2026-11-03T00:00:00.000Z' }),
+        todo('t3', { title: 'k', updated_at: '2026-11-02T00:00:00.000Z' }),
+      ],
+    });
+    const all = searchRecords(d, 'k');
+    expect(ids(all)).toEqual(['t2', 't3', 't1', 'g', 'ev', 'm', 'n1', 'j']);
+    expect(all.hits.map((h) => h.group)).toEqual(['todo', 'todo', 'todo', 'goal', 'event', 'memo', 'note', 'journal']);
+    expect(SEARCH_GROUPS).toEqual(['todo', 'goal', 'event', 'memo', 'note', 'journal']);
+    const limited = searchRecords(d, 'k', { limit: 2 });
+    expect(ids(limited)).toEqual(['t2', 't3', 'g', 'ev', 'm', 'n1', 'j']);
+    expect(limited.totals).toEqual({ todo: 3, goal: 1, event: 1, memo: 1, note: 1, journal: 1 });
+  });
+
+  it('done todos and goals say done; archived memos and notes say archived', () => {
+    const d = data({
+      todos: [todo('t', { title: 'k', done: true }), todo('g', { kind: 'goal', title: 'k', done: true }), todo('o', { title: 'k' })],
+      notes: [note('m', { kind: 'memo', body: 'k', archived: true }), note('n', { body: 'k', archived: true })],
+    });
+    const status = Object.fromEntries(searchRecords(d, 'k').hits.map((h) => [h.id, h.status]));
+    expect(status).toEqual({ t: 'done', g: 'done', o: null, m: 'archived', n: 'archived' });
+  });
+
+  it('titles and dates: memo and untitled note by the first line, journal by date, event with its start date', () => {
+    const d = data({
+      notes: [note('m', { kind: 'memo', body: '# 买牛奶\n第二行' }), note('n', { title: '', body: 'first\nsecond' })],
+      events: [event('e', { title: 'k', starts_at: '2026-11-20T09:30', all_day: false })],
+      journal: [journal('j', { date: '2026-11-30', body: 'k' })],
+    });
+    expect(searchRecords(d, '第二行').hits[0]).toMatchObject({ id: 'm', title: '买牛奶', date: null });
+    expect(searchRecords(d, 'second').hits[0]).toMatchObject({ id: 'n', title: 'first' });
+    expect(searchRecords(d, 'k').hits.map((h) => [h.id, h.title, h.date])).toEqual([
+      ['e', 'k', '2026-11-20'],
+      ['j', '2026-11-30', '2026-11-30'],
+    ]);
+  });
+
+  it('the snippet sits around the first hit outside the title, with an ellipsis where text was cut', () => {
+    const body = 'x'.repeat(5000) + 'NEEDLE' + 'y'.repeat(5000);
+    const hit = searchRecords(data({ journal: [journal('j', { body })] }), 'needle').hits[0];
+    expect(hit.snippet.startsWith('…')).toBe(true);
+    expect(hit.snippet.endsWith('…')).toBe(true);
+    expect(hit.snippet).toContain('NEEDLE');
+    expect(hit.snippet.length).toBeGreaterThan(55);
+    expect(hit.snippet.length).toBeLessThan(70);
+    const [[a, b]] = hit.snippetRanges;
+    expect(hit.snippet.slice(a, b)).toBe('NEEDLE');
+  });
+
+  it('without a hit outside the title the snippet is the start of the text, newlines flattened', () => {
+    const hit = searchRecords(data({ todos: [todo('a', { title: 'needle', note: 'line1\nline2' })] }), 'needle').hits[0];
+    expect(hit.snippet).toBe('line1 line2');
+    expect(hit.snippetRanges).toEqual([]);
+    expect(hit.titleRanges).toEqual([[0, 6]]);
+  });
+
+  it('a blank query or one of only spaces returns nothing', () => {
+    const d = data({ todos: [todo('a', { title: 'x' })] });
+    for (const q of ['', '   ', '　']) {
+      const r = searchRecords(d, q);
+      expect(r.hits).toEqual([]);
+      expect(Object.values(r.totals).every((n) => n === 0)).toBe(true);
+    }
+  });
+
+  it('regex characters are plain text', () => {
+    const d = data({ todos: [todo('a', { title: 'axb' }), todo('b', { title: 'a.b' })] });
+    expect(ids(searchRecords(d, 'a.b'))).toEqual(['b']);
+    expect(ids(searchRecords(d, '('))).toEqual([]);
+  });
+
+  it('the cache is reused for an unchanged rev, refreshed on a new rev, and drops records that are gone', () => {
+    const cache: SearchTextCache = new Map();
+    searchRecords(data({ todos: [todo('a', { title: 'old' })] }), 'old', {}, cache);
+    expect(cache.get('a')?.text).toBe('old\n');
+    // same rev and updated_at, different content: the cached text wins
+    expect(ids(searchRecords(data({ todos: [todo('a', { title: 'new' })] }), 'old', {}, cache))).toEqual(['a']);
+    expect(ids(searchRecords(data({ todos: [{ ...todo('a', { title: 'new' }), rev: 2 }] }), 'new', {}, cache))).toEqual(['a']);
+    // a local edit keeps rev but moves updated_at
+    const edited = todo('a', { title: 'newer', updated_at: '2026-11-02T00:00:00.000Z' });
+    expect(ids(searchRecords(data({ todos: [edited] }), 'newer', {}, cache))).toEqual(['a']);
+    searchRecords(data({}), 'x', {}, cache);
+    expect(cache.size).toBe(0);
+  });
+
+  it('1000 journal entries of a few thousand characters are searched in under 50 ms (cache warm)', () => {
+    const para = '今天的天气不错，去公园散步，然后写了一点代码 and some english words about the weather. ';
+    const entries = Array.from({ length: 1000 }, (_, i) =>
+      journal(`j${i}`, {
+        date: `${2023 + Math.floor(i / 365)}-01-01`,
+        body: para.repeat(40) + (i % 10 === 0 ? 'needle' : ''),
+        updated_at: new Date(Date.UTC(2023, 0, 1) + i * 86400000).toISOString(),
+      }),
+    );
+    const d = data({ journal: entries, todos: Array.from({ length: 500 }, (_, i) => todo(`t${i}`, { title: `todo ${i}` })) });
+    const cache: SearchTextCache = new Map();
+    const run = (q: string) => {
+      const t0 = performance.now();
+      const r = searchRecords(d, q, { limit: 20 }, cache);
+      return [performance.now() - t0, r] as const;
+    };
+    run('needle'); // warm up: fills the cache and the JIT
+    const best = Math.min(...[1, 2, 3].map(() => run('needle')[0]));
+    const [, r] = run('needle');
+    expect(r.totals.journal).toBe(100);
+    expect(r.hits).toHaveLength(20);
+    expect(best).toBeLessThan(50);
+    // a term in every entry: the limit keeps the work for the shown hits small
+    expect(Math.min(...[1, 2, 3].map(() => run('天气')[0]))).toBeLessThan(50);
+  });
+});

@@ -508,8 +508,6 @@ describe('repo', () => {
     expect(TABLE_DEFAULTS.todos.steps).toEqual([]);
   });
 
-  it('search has the agreed shape and returns nothing yet', async () => expect(await repo.search('x')).toEqual([]));
-
   it('a failed local write rejects with LocalWriteError and leaves nothing behind', async () => {
     const spy = vi.spyOn(db.raw, 'transaction').mockImplementation(() => {
       throw new DOMException('disk full', 'QuotaExceededError');

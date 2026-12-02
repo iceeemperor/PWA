@@ -23,6 +23,7 @@ import { validateJournalFields } from './validate-journal-fields';
 import { validateNoteFields } from './validate-note-fields';
 import { InvalidRecordError, validateTodoFields } from './validate-fields';
 import { validateOverrideFields } from './validate-override-fields';
+import { searchRecords, type SearchOptions, type SearchResult, type SearchTextCache } from '../search/search';
 
 export { InvalidRecordError };
 
@@ -72,15 +73,7 @@ export interface RepoDeps {
   newId?: () => string;
 }
 
-export interface SearchHit {
-  table: TableName;
-  id: string;
-  snippet: string;
-}
-
-export interface SearchOptions {
-  limit?: number;
-}
+export type { SearchGroup, SearchHit, SearchOptions, SearchResult } from '../search/search';
 
 /**
  * Tables whose records the caller may give an id: an override's id is derived from (event, date) (plan decision 3), a
@@ -139,7 +132,7 @@ export interface Repo {
    * Returns the unsubscribe function.
    */
   onChange(fn: (table?: TableName | null) => void): () => void;
-  search(q: string, o?: SearchOptions): Promise<SearchHit[]>;
+  search(q: string, o?: SearchOptions): Promise<SearchResult>;
 }
 
 const QUEUE = 'queue';
@@ -204,6 +197,8 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
   const now = deps.now ?? (() => new Date());
   const makeId = deps.newId ?? defaultNewId;
   const listeners = new Set<(table: TableName | null) => void>();
+  // The normalized text of each searched record, kept while its rev is the same (plan decision 7).
+  const searchCache: SearchTextCache = new Map();
 
   function notify(table: TableName | null): void {
     for (const fn of [...listeners]) {
@@ -423,9 +418,13 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       };
     },
 
-    // The index and the matching rules arrive in a later stage; only the shape is fixed here.
-    async search(): Promise<SearchHit[]> {
-      return [];
+    async search(q, o) {
+      const live = async <T extends TableName>(t: T): Promise<RecordOf<T>[]> => {
+        const records: StoredRecord[] = await db.raw.getAll(t);
+        return records.filter((r) => r.purged_at === null && r.deleted_at === null).map((r) => typed<T>(r));
+      };
+      const [todos, events, notes, journal] = await Promise.all([live('todos'), live('events'), live('notes'), live('journal')]);
+      return searchRecords({ todos, events, notes, journal }, q, o, searchCache);
     },
   };
 }
