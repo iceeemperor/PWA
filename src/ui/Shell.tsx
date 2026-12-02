@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { deviceToday } from '../domain/time';
 import type { Occurrence } from '../calendar/expand';
 import type { EventRecord } from '../domain/types';
+import type { SearchHit } from '../data/repo';
 import type { Services } from '../app/services';
 import { CalendarPage } from './CalendarPage';
 import { EventEditor } from './EventEditor';
@@ -9,6 +10,8 @@ import { ExportReminder } from './ExportReminder';
 import { JournalPage } from './JournalPage';
 import { MemosPage } from './MemosPage';
 import { NotesPage } from './NotesPage';
+import { SearchBox } from './SearchBox';
+import { SearchResults } from './SearchResults';
 import { Settings } from './Settings';
 import { SyncBanner } from './SyncBanner';
 import { TodosPage } from './TodosPage';
@@ -68,6 +71,13 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   // The note the notes page shows: an id, 'new' for a blank one, or none. Set before switching to the 笔记 tab.
   const [openNoteId, setOpenNoteId] = useState<string | 'new' | null>(null);
   const [notesFilter, setNotesFilter] = useState<NotesFilter>(NO_FILTER);
+  // The search text, and whether its result panel replaces the page. Opening a hit closes the panel and keeps the text.
+  const [query, setQuery] = useState('');
+  const [panelOpen, setPanelOpen] = useState(false);
+  const showPanel = panelOpen && query.trim() !== '';
+  function openHit(_hit: SearchHit) {
+    setPanelOpen(false);
+  }
   const { status } = useSyncStatus(repo, engine);
   const signingOut = useRef(false);
   const [signOutBusy, setSignOutBusy] = useState(false);
@@ -117,6 +127,18 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
       </nav>
       <div className="main">
         <header className="topbar">
+          <SearchBox
+            value={query}
+            onChange={(q) => {
+              setQuery(q);
+              setPanelOpen(true);
+            }}
+            onFocus={() => setPanelOpen(true)}
+            onClear={() => {
+              setQuery('');
+              setPanelOpen(false);
+            }}
+          />
           <SyncBanner
             status={status}
             onShowConflicts={() => {
@@ -133,7 +155,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
         </header>
         <main className="content">
           <ExportReminder services={services} onOpenSettings={tab === 'settings' ? undefined : () => setTab('settings')} />
-          {tab === 'todos' && (
+          {showPanel && <SearchResults services={services} query={query} onOpen={openHit} />}
+          {!showPanel && tab === 'todos' && (
             <TodosPage
               services={services}
               onOpenDay={(date) => {
@@ -142,7 +165,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               }}
             />
           )}
-          {tab === 'calendar' && (
+          {!showPanel && tab === 'calendar' && (
             <CalendarPage
               services={services}
               day={day}
@@ -156,8 +179,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               }}
             />
           )}
-          {tab === 'journal' && <JournalPage services={services} date={journalDate} onDateChange={setJournalDate} />}
-          {tab === 'memos' && (
+          {!showPanel && tab === 'journal' && <JournalPage services={services} date={journalDate} onDateChange={setJournalDate} />}
+          {!showPanel && tab === 'memos' && (
             <MemosPage
               services={services}
               onOpenNote={(id) => {
@@ -166,10 +189,10 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               }}
             />
           )}
-          {tab === 'notes' && (
+          {!showPanel && tab === 'notes' && (
             <NotesPage services={services} filter={notesFilter} onFilterChange={setNotesFilter} openId={openNoteId} onOpen={setOpenNoteId} />
           )}
-          {tab === 'settings' && <Settings services={services} />}
+          {!showPanel && tab === 'settings' && <Settings services={services} />}
           {editing && (
             <EventEditor
               key={'id' in editing.initial ? `${editing.initial.id}/${editing.occurrence?.occurrenceDate ?? ''}` : editing.initial.date}

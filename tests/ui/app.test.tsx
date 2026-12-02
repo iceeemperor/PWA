@@ -342,3 +342,15 @@ describe('Shell: memos and notes navigation (stage 4)', () => {
     expect(screen.getByRole('button', { name: '冲突副本' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
+
+describe('Shell: search box', () => {
+  it('is the first thing in the top bar, with the placeholder 搜索; × appears only with text', async () => {
+    renderShell();
+    const box = screen.getByPlaceholderText('搜索');
+    const bar = box.closest('header.topbar') as HTMLElement;
+    expect(bar.firstElementChild).toContainElement(box);
+    expect(screen.queryByRole('button', { name: '清空搜索' })).toBeNull();
+    await userEvent.type(box, 'a');
+    expect(screen.getByRole('button', { name: '清空搜索' })).toBeInTheDocument();
+  });
+});
