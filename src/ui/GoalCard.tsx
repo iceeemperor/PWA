@@ -8,7 +8,11 @@ export interface GoalCardProps {
   goal: TodoRecord;
   repo: Pick<Repo, 'get' | 'update' | 'remove'>;
   newId?: () => string;
+  /** A search hit: each new value scrolls the card into view and marks it for 2 s. */
+  flash?: number;
 }
+
+const FLASH_MS = 2000;
 
 interface StepRowProps {
   step: Step;
@@ -71,9 +75,22 @@ function StepRow({ step, onTick, onRename, onDelete }: StepRowProps) {
 }
 
 /** One goal: its title and done mark, and its small steps. Every step edit writes the whole `steps` array. */
-export function GoalCard({ goal, repo, newId = defaultNewId }: GoalCardProps) {
+export function GoalCard({ goal, repo, newId = defaultNewId, flash }: GoalCardProps) {
   const { error, attempt } = useWriteAttempt();
   const [draft, setDraft] = useState('');
+  const card = useRef<HTMLElement>(null);
+  const [lit, setLit] = useState(false);
+
+  useEffect(() => {
+    if (flash === undefined) return;
+    card.current?.scrollIntoView({ block: 'center' });
+    setLit(true);
+    const timer = setTimeout(() => setLit(false), FLASH_MS);
+    return () => {
+      clearTimeout(timer);
+      setLit(false);
+    };
+  }, [flash]);
 
   // Step writes run one at a time, and each applies its change by step id to the newest stored steps, not to the
   // rendered copy: a second quick action (or a pull) between render and re-read must not be overwritten.
@@ -102,7 +119,7 @@ export function GoalCard({ goal, repo, newId = defaultNewId }: GoalCardProps) {
   }
 
   return (
-    <article className={goal.done ? 'goal-card done' : 'goal-card'}>
+    <article ref={card} className={`goal-card${goal.done ? ' done' : ''}${lit ? ' flash' : ''}`}>
       <header className="goal-head">
         <label className="hit">
           <input

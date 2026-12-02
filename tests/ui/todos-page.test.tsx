@@ -569,3 +569,65 @@ describe('recurring events (stage 3)', () => {
     expect(await screen.findByText('保存失败')).toBeInTheDocument();
   });
 });
+
+describe('focus (a search hit)', () => {
+  let scrolled: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled as unknown as Element['scrollIntoView'];
+  });
+  const renderFocused = (id: string, seq: number) => <TodosPage services={s} onOpenDay={onOpenDay} focus={{ id, seq }} />;
+
+  it("opens the todo's editor on 近期 and scrolls to it; a new seq opens it again after it was closed", async () => {
+    const t = await s.repo.create('todos', { title: '写周报' });
+    const r = render(renderFocused(t.id, 1));
+    const form = await screen.findByRole('form', { name: '编辑待办' });
+    expect(within(form).getByLabelText('标题')).toHaveValue('写周报');
+    await waitFor(() => expect(scrolled).toHaveBeenCalledWith({ block: 'center' }));
+    expect(scrolled.mock.contexts.at(-1)).toBe(form.closest('li'));
+
+    await userEvent.click(within(form).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+    r.rerender(renderFocused(t.id, 1));
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+    r.rerender(renderFocused(t.id, 2));
+    expect(await screen.findByRole('form', { name: '编辑待办' })).toBeInTheDocument();
+  });
+
+  it('a done todo turns on 显示已完成; a goal switches to 目标 and is marked', async () => {
+    const t = await s.repo.create('todos', { title: '旧周报', done: true });
+    const g = await s.repo.create('todos', { kind: 'goal', title: '跑步计划', done: true });
+    const r = render(renderFocused(t.id, 1));
+    await screen.findByRole('form', { name: '编辑待办' });
+    expect(screen.getByRole('checkbox', { name: '显示已完成' })).toBeChecked();
+
+    r.rerender(renderFocused(g.id, 2));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'true'));
+    const card = (await screen.findByRole('heading', { name: '跑步计划' })).closest('article') as HTMLElement;
+    expect(card).toHaveClass('flash');
+    expect(card.closest('details')).toHaveProperty('open', true);
+  });
+
+  it('switching tabs by hand drops the focus: coming back to 近期 does not reopen the editor', async () => {
+    const t = await s.repo.create('todos', { title: '写周报' });
+    render(renderFocused(t.id, 1));
+    await screen.findByRole('form', { name: '编辑待办' });
+    await userEvent.click(screen.getByRole('tab', { name: '目标' }));
+    await userEvent.click(screen.getByRole('tab', { name: '近期' }));
+    await screen.findByRole('button', { name: '写周报' });
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+  });
+
+  it('a todo deleted meanwhile leaves the page as it is, without an error', async () => {
+    const t = await s.repo.create('todos', { title: '写周报' });
+    await s.repo.remove('todos', t.id);
+    const errors = vi.spyOn(console, 'error');
+    const get = vi.spyOn(s.repo, 'get');
+    render(renderFocused(t.id, 1));
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await screen.findByText('近期没有待办');
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
+    expect(errors).not.toHaveBeenCalled();
+  });
+});

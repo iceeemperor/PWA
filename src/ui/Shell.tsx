@@ -44,6 +44,17 @@ export interface ShellProps {
 
 const defaultConfirm = (msg: string) => window.confirm(msg);
 
+/** The record read, or undefined when it is gone (trashed, purged, missing) or could not be read. */
+async function stillThere<T extends { deleted_at: string | null }>(read: Promise<T | undefined>): Promise<T | undefined> {
+  try {
+    const r = await read;
+    return r && r.deleted_at === null ? r : undefined;
+  } catch (e) {
+    console.error('Could not open the item', e);
+    return undefined;
+  }
+}
+
 /** The signed-in frame: sync state on top, bottom navigation on phones, side navigation from 768px. */
 export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const { repo, engine, auth } = services;
@@ -60,6 +71,9 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const journalDate = journal.date;
   const setJournalDate = (date: string) => setJournal({ date, setOn: deviceToday() });
   function openTab(next: Tab) {
+    // A page opened from the navigation shows no search hit, so coming back to 待办 or 备忘 does not jump again.
+    setTodoFocus(undefined);
+    setMemoFocus(undefined);
     if (next === 'journal' && tab !== 'journal' && journal.date === journal.setOn) {
       const today = deviceToday();
       if (today !== journal.date) setJournal({ date: today, setOn: today });
@@ -75,8 +89,49 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   const [query, setQuery] = useState('');
   const [panelOpen, setPanelOpen] = useState(false);
   const showPanel = panelOpen && query.trim() !== '';
-  function openHit(_hit: SearchHit) {
+  // The item a todo, goal or memo hit asks its page to show. `seq` grows with every hit, so the same hit jumps again.
+  const [todoFocus, setTodoFocus] = useState<{ id: string; seq: number } | undefined>(undefined);
+  const [memoFocus, setMemoFocus] = useState<{ id: string; seq: number } | undefined>(undefined);
+  const hitSeq = useRef(0);
+  /**
+   * Opens a hit where it lives (plan decision 9). Leaving a page unmounts its editor, which saves what it holds as when
+   * leaving it any other way. A hit deleted meanwhile (elsewhere) opens its page only.
+   */
+  async function openHit(hit: SearchHit) {
     setPanelOpen(false);
+    const seq = ++hitSeq.current;
+    switch (hit.group) {
+      case 'todo':
+      case 'goal':
+        setTodoFocus({ id: hit.id, seq });
+        setTab('todos');
+        return;
+      case 'memo':
+        setMemoFocus({ id: hit.id, seq });
+        setTab('memos');
+        return;
+      case 'journal':
+        if (hit.date) setJournalDate(hit.date);
+        setTab('journal');
+        return;
+      case 'event': {
+        const event = await stillThere(repo.get('events', hit.id));
+        // Another hit opened meanwhile wins.
+        if (seq !== hitSeq.current) return;
+        if (hit.date) setDay(hit.date);
+        // The event itself: a repeating one opens its series.
+        if (event) setEditing({ initial: event });
+        setTab('calendar');
+        return;
+      }
+      case 'note': {
+        const note = await stillThere(repo.get('notes', hit.id));
+        if (seq !== hitSeq.current) return;
+        setOpenNoteId(note ? note.id : null);
+        setTab('notes');
+        return;
+      }
+    }
   }
   const { status } = useSyncStatus(repo, engine);
   const signingOut = useRef(false);
@@ -155,12 +210,13 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
         </header>
         <main className="content">
           <ExportReminder services={services} onOpenSettings={tab === 'settings' ? undefined : () => setTab('settings')} />
-          {showPanel && <SearchResults services={services} query={query} onOpen={openHit} />}
+          {showPanel && <SearchResults services={services} query={query} onOpen={(hit) => void openHit(hit)} />}
           {/* Hidden, not unmounted, while the search panel shows: clearing the search returns to the page as it was. */}
           <div hidden={showPanel}>
             {tab === 'todos' && (
               <TodosPage
                 services={services}
+                focus={todoFocus}
                 onOpenDay={(date) => {
                   setDay(date);
                   setTab('calendar');
@@ -185,6 +241,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
             {tab === 'memos' && (
               <MemosPage
                 services={services}
+                openMemo={memoFocus}
                 onOpenNote={(id) => {
                   setOpenNoteId(id);
                   setTab('notes');

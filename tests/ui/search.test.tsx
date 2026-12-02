@@ -9,6 +9,8 @@ let s: Services;
 
 beforeEach(async () => {
   s = await createTestServices();
+  // jsdom has no scrollIntoView; opening a todo hit scrolls to it.
+  Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => {
   vi.useRealTimers();

@@ -631,6 +631,12 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* A goal opened from a search hit, for 2 s. */
+.goal-card.flash {
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 2px var(--brand);
+}
+
 .goal-card.done .goal-title {
   color: var(--muted);
   text-decoration: line-through;

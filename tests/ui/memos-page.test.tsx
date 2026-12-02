@@ -172,3 +172,35 @@ it('Escape does not close the editor while a save is in flight', async () => {
   release();
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑备忘' })).toBeNull());
 });
+
+it('openMemo opens that memo in its editor, turning on 显示归档 for an archived one; a new seq opens it again', async () => {
+  const a = await memo('甲');
+  const b = await memo('乙', { archived: true });
+  const page = (id: string, seq: number) => <MemosPage services={s} onOpenNote={onOpenNote} openMemo={{ id, seq }} />;
+  const r = render(page(a.id, 1));
+  const dialog = await screen.findByRole('dialog', { name: '编辑备忘' });
+  expect(within(dialog).getByRole('textbox', { name: '备忘内容' })).toHaveValue('甲');
+  expect(screen.getByRole('checkbox', { name: '显示归档' })).not.toBeChecked();
+
+  r.rerender(page(b.id, 2));
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '备忘内容' })).toHaveValue('乙'));
+  expect(screen.getByRole('checkbox', { name: '显示归档' })).toBeChecked();
+
+  await userEvent.click(screen.getByRole('button', { name: '取消' }));
+  r.rerender(page(b.id, 2));
+  expect(screen.queryByRole('dialog', { name: '编辑备忘' })).toBeNull();
+  r.rerender(page(b.id, 3));
+  expect(await screen.findByRole('dialog', { name: '编辑备忘' })).toBeInTheDocument();
+});
+
+it('openMemo on a memo deleted meanwhile opens nothing and shows no error', async () => {
+  const a = await memo('甲');
+  await s.repo.remove('notes', a.id);
+  const errors = vi.spyOn(console, 'error');
+  const get = vi.spyOn(s.repo, 'get');
+  render(<MemosPage services={s} onOpenNote={onOpenNote} openMemo={{ id: a.id, seq: 1 }} />);
+  await waitFor(() => expect(get).toHaveBeenCalled());
+  await screen.findByText('还没有备忘');
+  expect(screen.queryByRole('dialog', { name: '编辑备忘' })).toBeNull();
+  expect(errors).not.toHaveBeenCalled();
+});

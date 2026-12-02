@@ -9,6 +9,11 @@ export interface MemosPageProps {
   services: Services;
   /** Opens a note in the notes page (after a memo was upgraded). */
   onOpenNote: (id: string) => void;
+  /**
+   * A search hit: opens that memo in its editor (turning on 显示归档 for an archived one). A new `seq` opens it again.
+   * One that is gone (deleted elsewhere meanwhile) opens nothing.
+   */
+  openMemo?: { id: string; seq: number };
 }
 
 /** Pinned first, then newest first. */
@@ -17,7 +22,7 @@ export function sortMemos(list: NoteRecord[]): NoteRecord[] {
 }
 
 /** Quick capture: an always-there input on top, memo cards below. Tapping a card copies its text. */
-export function MemosPage({ services, onOpenNote }: MemosPageProps) {
+export function MemosPage({ services, onOpenNote, openMemo }: MemosPageProps) {
   const { repo, engine } = services;
   const notes = useLiveRecords(repo, engine, 'notes');
   const { error, attempt } = useWriteAttempt();
@@ -29,6 +34,23 @@ export function MemosPage({ services, onOpenNote }: MemosPageProps) {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  useEffect(() => {
+    if (!openMemo) return;
+    let live = true;
+    repo
+      .get('notes', openMemo.id)
+      .then((n) => {
+        if (!live || !n || n.deleted_at !== null || n.kind !== 'memo') return;
+        if (n.archived) setShowArchived(true);
+        setMenu(null);
+        setEditing(n);
+      })
+      .catch((e) => console.error('Could not open the memo', e));
+    return () => {
+      live = false;
+    };
+  }, [repo, openMemo]);
 
   function say(msg: string) {
     clearTimeout(toastTimer.current);
@@ -108,7 +130,7 @@ export function MemosPage({ services, onOpenNote }: MemosPageProps) {
           onClose={() => setMenu(null)}
         />
       )}
-      {editing && <MemoEditor note={editing} repo={repo} onClose={() => setEditing(null)} />}
+      {editing && <MemoEditor key={editing.id} note={editing} repo={repo} onClose={() => setEditing(null)} />}
     </section>
   );
 }

@@ -1,0 +1,228 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Services } from '../../src/app/services';
+import { Shell } from '../../src/ui/Shell';
+import { createTestServices } from '../helpers/ui-services';
+
+let s: Services;
+let scrolled: ReturnType<typeof vi.fn>;
+
+beforeEach(async () => {
+  s = await createTestServices();
+  // jsdom has no scrollIntoView.
+  scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled as unknown as Element['scrollIntoView'];
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** Only the timers are faked (search debounce, autosave, highlight); IndexedDB and React run on real scheduling. */
+function fakeTimers() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+}
+async function elapse(ms = 150) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+/** Waits for `check` to pass, turning the fake clock by 0 ms (fake-indexeddb runs on setTimeout); no real time is waited. */
+async function until(check: () => unknown) {
+  let last: unknown;
+  for (let i = 0; i < 500; i++) {
+    try {
+      await check();
+      return;
+    } catch (e) {
+      last = e;
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await new Promise((r) => setImmediate(r));
+  }
+  throw last;
+}
+const box = () => screen.getByLabelText('搜索');
+const panel = () => screen.getByRole('region', { name: '搜索结果' });
+const nav = (name: string) => within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name });
+
+/** Searches `q` (or shows the panel again when the box already holds it) and clicks the hit whose name matches `hit`. */
+async function openHit(q: string, hit: RegExp) {
+  if ((box() as HTMLInputElement).value === q) fireEvent.focus(box());
+  else fireEvent.change(box(), { target: { value: q } });
+  await elapse();
+  await until(() => within(panel()).getByRole('button', { name: hit }));
+  fireEvent.click(within(panel()).getByRole('button', { name: hit }));
+  expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
+}
+
+describe('opening a search hit', () => {
+  it('a todo hit opens 待办 → 近期 with that todo in its editor, turning on 显示已完成 for a done one', async () => {
+    await s.repo.create('todos', { title: '写周报' });
+    await s.repo.create('todos', { title: '旧周报', done: true });
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.click(nav('日历'));
+
+    await openHit('周报', /写周报/);
+    await until(() => expect(within(screen.getByRole('form', { name: '编辑待办' })).getByLabelText('标题')).toHaveValue('写周报'));
+    expect(nav('待办')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('显示已完成')).not.toBeChecked();
+    expect(scrolled).toHaveBeenCalledWith({ block: 'center' });
+    expect(scrolled.mock.contexts.at(-1)).toBe(screen.getByRole('form', { name: '编辑待办' }).closest('li'));
+
+    // From the 目标 tab, a done todo: back to 近期 with 显示已完成 on.
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    await openHit('周报', /旧周报/);
+    await until(() => expect(within(screen.getByRole('form', { name: '编辑待办' })).getByLabelText('标题')).toHaveValue('旧周报'));
+    expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('显示已完成')).toBeChecked();
+    expect(screen.getAllByRole('form', { name: '编辑待办' })).toHaveLength(1);
+  });
+
+  it('a goal hit opens 目标 and marks that card for 2 s, opening 已完成的目标 for a done goal', async () => {
+    await s.repo.create('todos', { kind: 'goal', title: '跑步计划' });
+    await s.repo.create('todos', { kind: 'goal', title: '吉他计划', done: true });
+    fakeTimers();
+    render(<Shell services={s} />);
+    const card = (title: string) => screen.getByRole('heading', { name: title }).closest('article') as HTMLElement;
+
+    await openHit('计划', /吉他计划/);
+    await until(() => expect(card('吉他计划')).toHaveClass('flash'));
+    expect(screen.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'true');
+    expect(card('吉他计划').closest('details')).toHaveProperty('open', true);
+    expect(card('跑步计划')).not.toHaveClass('flash');
+    expect(scrolled.mock.contexts.at(-1)).toBe(card('吉他计划'));
+    await elapse(1999);
+    expect(card('吉他计划')).toHaveClass('flash');
+    await elapse(1);
+    expect(card('吉他计划')).not.toHaveClass('flash');
+
+    // The same hit again marks it again.
+    await openHit('计划', /吉他计划/);
+    await until(() => expect(card('吉他计划')).toHaveClass('flash'));
+  });
+
+  it('an event hit opens the calendar on its start day with the event editor; a repeating one opens the series', async () => {
+    await s.repo.create('events', { title: '体检 预约', starts_at: '2026-11-20', all_day: true });
+    await s.repo.create('events', { title: '晨跑 预约', starts_at: '2026-11-01', all_day: true, rrule: 'FREQ=DAILY;INTERVAL=1' });
+    fakeTimers();
+    render(<Shell services={s} />);
+
+    await openHit('预约', /体检/);
+    await until(() => expect(screen.getByRole('dialog', { name: '编辑事项' })).toBeInTheDocument());
+    expect(nav('日历')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { name: '11月20日' })).toBeInTheDocument();
+    expect(screen.getByDisplayValue('体检 预约')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog', { name: '编辑事项' })).getByRole('button', { name: '取消' }));
+
+    await openHit('预约', /晨跑/);
+    await until(() => expect(screen.getByDisplayValue('晨跑 预约')).toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: '11月1日' })).toBeInTheDocument();
+    // The series: the form shows the event's own start, not one occurrence's day.
+    expect(within(screen.getByRole('dialog', { name: '编辑事项' })).getByDisplayValue('2026-11-01')).toBeInTheDocument();
+  });
+
+  it('an event deleted after the search leaves the calendar on its day without an editor', async () => {
+    const e = await s.repo.create('events', { title: '体检', starts_at: '2026-11-20', all_day: true });
+    fakeTimers();
+    const errors = vi.spyOn(console, 'error');
+    render(<Shell services={s} />);
+    fireEvent.change(box(), { target: { value: '体检' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /体检/ }));
+    await act(async () => {
+      await s.repo.remove('events', e.id);
+    });
+    fireEvent.click(within(panel()).getByRole('button', { name: /体检/ }));
+    await until(() => expect(nav('日历')).toHaveAttribute('aria-current', 'page'));
+    expect(screen.getByRole('heading', { name: '11月20日' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: '编辑事项' })).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('a memo hit opens 备忘 with that memo in its editor, showing archived ones when needed', async () => {
+    await s.repo.create('notes', { kind: 'memo', body: '买牛奶 清单' });
+    await s.repo.create('notes', { kind: 'memo', body: '买面包 清单', archived: true });
+    fakeTimers();
+    render(<Shell services={s} />);
+
+    await openHit('清单', /买牛奶/);
+    await until(() => expect(within(screen.getByRole('dialog', { name: '编辑备忘' })).getByLabelText('备忘内容')).toHaveValue('买牛奶 清单'));
+    expect(nav('备忘')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByLabelText('显示归档')).not.toBeChecked();
+
+    // Another memo while the editor is open: the editor shows that one.
+    await openHit('清单', /买面包/);
+    await until(() => expect(within(screen.getByRole('dialog', { name: '编辑备忘' })).getByLabelText('备忘内容')).toHaveValue('买面包 清单'));
+    expect(screen.getByLabelText('显示归档')).toBeChecked();
+    expect(screen.getAllByRole('dialog', { name: '编辑备忘' })).toHaveLength(1);
+  });
+
+  it('a note hit opens the note; a journal hit opens 日记 on that day', async () => {
+    await s.repo.create('notes', { kind: 'note', title: '读书 笔记', body: '正文' });
+    await s.repo.create('journal', { date: '2026-11-30', body: '读书 一小时' });
+    fakeTimers();
+    render(<Shell services={s} />);
+
+    await openHit('读书', /读书 笔记/);
+    await until(() => expect(screen.getByLabelText('标题')).toHaveValue('读书 笔记'));
+    expect(nav('笔记')).toHaveAttribute('aria-current', 'page');
+
+    await openHit('读书', /2026-11-30/);
+    await until(() => expect(nav('日记')).toHaveAttribute('aria-current', 'page'));
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-11-30');
+  });
+
+  it('opening a hit while a note has unsaved text saves that text first', async () => {
+    const n = await s.repo.create('notes', { kind: 'note', title: '草稿', body: '旧' });
+    await s.repo.create('todos', { title: '写周报' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.click(nav('笔记'));
+    await until(() => screen.getByRole('button', { name: /草稿/ }));
+    fireEvent.click(screen.getByRole('button', { name: /草稿/ }));
+    // A note with text opens in preview: 编辑 shows the body field.
+    await until(() => screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    await until(() => expect(screen.getByLabelText('正文')).toHaveValue('旧'));
+    fireEvent.change(screen.getByLabelText('正文'), { target: { value: '没等自动保存' } });
+
+    // The 0.8 s autosave never runs: the clock only moves the 150 ms of the search.
+    fireEvent.change(box(), { target: { value: '周报' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /写周报/ }));
+    expect((await s.repo.get('notes', n.id))?.body).toBe('旧');
+    fireEvent.click(within(panel()).getByRole('button', { name: /写周报/ }));
+    await until(async () => expect((await s.repo.get('notes', n.id))?.body).toBe('没等自动保存'));
+    await until(() => expect(screen.getByRole('form', { name: '编辑待办' })).toBeInTheDocument());
+  });
+
+  it('after opening a hit the query stays; focusing the box shows the results again', async () => {
+    await s.repo.create('notes', { kind: 'note', title: '读书 笔记' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('读书', /读书 笔记/);
+    await until(() => expect(nav('笔记')).toHaveAttribute('aria-current', 'page'));
+    expect(box()).toHaveValue('读书');
+    fireEvent.focus(box());
+    expect(within(panel()).getByRole('button', { name: /读书 笔记/ })).toBeInTheDocument();
+  });
+
+  it('a hit does not stay: leaving 待办 and coming back from the navigation does not open it again', async () => {
+    await s.repo.create('todos', { title: '写周报' });
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('周报', /写周报/);
+    await until(() => screen.getByRole('form', { name: '编辑待办' }));
+    fireEvent.click(nav('日历'));
+    fireEvent.click(nav('待办'));
+    await until(() => screen.getByRole('button', { name: '写周报' }));
+    await elapse(0);
+    expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+  });
+});

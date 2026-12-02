@@ -16,6 +16,18 @@ export interface TodosPageProps {
   onOpenDay: (date: string) => void;
   /** Tests only: the fetch the weather line uses. */
   weatherFetchFn?: typeof fetch;
+  /**
+   * A search hit to show: a todo opens in its editor on 近期, a goal is marked on 目标; either is scrolled to. A new
+   * `seq` jumps again, also to the same item. One that is gone (deleted elsewhere meanwhile) leaves the page as it is.
+   */
+  focus?: { id: string; seq: number };
+}
+
+/** The item a search hit asked for, as read when it was opened. */
+interface Target {
+  id: string;
+  seq: number;
+  done: boolean;
 }
 
 type Tab = 'upcoming' | 'goals';
@@ -48,15 +60,39 @@ function deviceZone(): string {
 }
 
 /** The to-do area: 近期 (todos and important calendar items, merged) and 目标 (goals). */
-export function TodosPage({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
+export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosPageProps) {
+  const { repo } = services;
   const [tab, setTab] = useState<Tab>('upcoming');
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ upcoming: null, goals: null });
+  // Kept until the user changes tab: a tab mounted again must not jump to the same item a second time.
+  const [target, setTarget] = useState<Target | null>(null);
+
+  useEffect(() => {
+    if (!focus) return;
+    let live = true;
+    repo
+      .get('todos', focus.id)
+      .then((t) => {
+        if (!live || !t || t.deleted_at !== null) return;
+        setTab(t.kind === 'goal' ? 'goals' : 'upcoming');
+        setTarget({ id: t.id, seq: focus.seq, done: t.done });
+      })
+      .catch((e) => console.error('Could not open the item', e));
+    return () => {
+      live = false;
+    };
+  }, [repo, focus]);
+
+  function pickTab(next: Tab) {
+    setTab(next);
+    setTarget(null);
+  }
 
   function onTabKey(e: KeyboardEvent<HTMLButtonElement>) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     const next: Tab = tab === 'upcoming' ? 'goals' : 'upcoming';
-    setTab(next);
+    pickTab(next);
     tabRefs.current[next]?.focus();
   }
 
@@ -76,7 +112,7 @@ export function TodosPage({ services, onOpenDay, weatherFetchFn }: TodosPageProp
             aria-controls={`todos-panel-${t.tab}`}
             tabIndex={tab === t.tab ? 0 : -1}
             className="tab"
-            onClick={() => setTab(t.tab)}
+            onClick={() => pickTab(t.tab)}
             onKeyDown={onTabKey}
           >
             {t.label}
@@ -84,13 +120,22 @@ export function TodosPage({ services, onOpenDay, weatherFetchFn }: TodosPageProp
         ))}
       </div>
       <div role="tabpanel" id={`todos-panel-${tab}`} aria-labelledby={`todos-tab-${tab}`}>
-        {tab === 'upcoming' ? <Upcoming services={services} onOpenDay={onOpenDay} weatherFetchFn={weatherFetchFn} /> : <Goals services={services} />}
+        {tab === 'upcoming' ? (
+          <Upcoming services={services} onOpenDay={onOpenDay} weatherFetchFn={weatherFetchFn} target={target} />
+        ) : (
+          <Goals services={services} target={target} />
+        )}
       </div>
     </section>
   );
 }
 
-function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
+function Upcoming({
+  services,
+  onOpenDay,
+  weatherFetchFn,
+  target,
+}: Omit<TodosPageProps, 'focus'> & { target: Target | null }) {
   const { repo, engine, db } = services;
   const todos = useLiveRecords(repo, engine, 'todos');
   const events = useLiveRecords(repo, engine, 'events');
@@ -102,6 +147,15 @@ function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
   const modeTouched = useRef(false);
   const [showDone, setShowDone] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  // A new target opens its editor (and 显示已完成 for a done one) in this very render, so the first commit has the row.
+  const [seenSeq, setSeenSeq] = useState<number | null>(null);
+  const scrollTo = useRef<string | null>(null);
+  if (target && target.seq !== seenSeq) {
+    setSeenSeq(target.seq);
+    if (target.done) setShowDone(true);
+    setEditing(target.id);
+    scrollTo.current = target.id;
+  }
 
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<Priority>('normal');
@@ -168,7 +222,16 @@ function Upcoming({ services, onOpenDay, weatherFetchFn }: TodosPageProps) {
     const todo = item.source === 'todo' ? byId.get(item.id) : undefined;
     if (todo && editing === item.id) {
       return (
-        <li key={rowKey(item)} className="agenda-item editing">
+        <li
+          key={rowKey(item)}
+          className="agenda-item editing"
+          ref={(el) => {
+            if (el && scrollTo.current === item.id) {
+              scrollTo.current = null;
+              el.scrollIntoView({ block: 'center' });
+            }
+          }}
+        >
           <TodoEditor todo={todo} repo={repo} onClose={() => setEditing(null)} />
         </li>
       );
@@ -291,11 +354,18 @@ function AgendaRow({ item, note, today, onTick, onEdit, onOpenDay }: AgendaRowPr
   );
 }
 
-function Goals({ services }: { services: Services }) {
+function Goals({ services, target }: { services: Services; target: Target | null }) {
   const { repo, engine } = services;
   const todos = useLiveRecords(repo, engine, 'todos');
   const { error, attempt } = useWriteAttempt();
   const [title, setTitle] = useState('');
+  const [doneOpen, setDoneOpen] = useState(false);
+  // A done goal's target opens 已完成的目标 in this very render, before its card scrolls itself into view.
+  const [seenSeq, setSeenSeq] = useState<number | null>(null);
+  if (target && target.seq !== seenSeq) {
+    setSeenSeq(target.seq);
+    if (target.done) setDoneOpen(true);
+  }
 
   async function add(e: FormEvent) {
     e.preventDefault();
@@ -307,6 +377,7 @@ function Goals({ services }: { services: Services }) {
   const goals = goalsOf(todos);
   const open = goals.filter((g) => !g.done);
   const done = goals.filter((g) => g.done);
+  const flashOf = (id: string) => (target?.id === id ? target.seq : undefined);
 
   return (
     <div className="goals">
@@ -319,13 +390,13 @@ function Goals({ services }: { services: Services }) {
       <WriteError error={error} />
       {open.length === 0 && <p className="muted empty">还没有进行中的目标</p>}
       {open.map((g) => (
-        <GoalCard key={g.id} goal={g} repo={repo} />
+        <GoalCard key={g.id} goal={g} repo={repo} flash={flashOf(g.id)} />
       ))}
       {done.length > 0 && (
-        <details className="done-goals">
+        <details className="done-goals" open={doneOpen} onToggle={(e) => setDoneOpen(e.currentTarget.open)}>
           <summary>已完成的目标</summary>
           {done.map((g) => (
-            <GoalCard key={g.id} goal={g} repo={repo} />
+            <GoalCard key={g.id} goal={g} repo={repo} flash={flashOf(g.id)} />
           ))}
         </details>
       )}
