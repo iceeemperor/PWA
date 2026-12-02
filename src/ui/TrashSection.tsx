@@ -76,6 +76,8 @@ export function TrashSection({ services }: { services: Services }) {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  /** A journal restore that failed, shown on that entry (the card's top can be far above it). */
+  const [dayError, setDayError] = useState<{ id: string; msg: string } | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const clearCopied = (): void => {
@@ -118,10 +120,13 @@ export function TrashSection({ services }: { services: Services }) {
     clearCopied();
     try {
       await restoreJournal(repo, id);
-      setError(null);
+      setDayError(null);
     } catch (e) {
       console.error('Restore failed', e);
-      setError(e instanceof JournalDateTakenError ? e.message : e instanceof PurgedRecordError ? '已被永久清除' : writeErrorMessage(e));
+      setDayError({
+        id,
+        msg: e instanceof JournalDateTakenError ? e.message : e instanceof PurgedRecordError ? '已被永久清除' : writeErrorMessage(e),
+      });
     }
   }
 
@@ -193,6 +198,11 @@ export function TrashSection({ services }: { services: Services }) {
                         {expanded && (
                           <p className="trash-journal-body" data-testid="trash-journal-body">
                             {r.body}
+                          </p>
+                        )}
+                        {dayError?.id === r.id && (
+                          <p className="error" role="alert">
+                            {dayError.msg}
                           </p>
                         )}
                       </div>

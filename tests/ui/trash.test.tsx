@@ -103,7 +103,9 @@ describe('TrashSection journal', () => {
     render(<TrashSection services={services} />);
     await userEvent.click(await screen.findByRole('button', { name: '恢复' }));
     const msg = '这一天已经有日记了，不能恢复。可以展开查看旧内容并复制';
-    expect(await screen.findByText(msg)).toBeInTheDocument();
+    // Shown on the refused entry itself: a message at the top of a long trash is easy to miss.
+    const shown = await screen.findByText(msg);
+    expect(shown.closest('li')?.textContent).toContain('旧的');
     expect((await services.repo.get('journal', old.id))!.deleted_at).not.toBeNull();
     // The day is free again: the old entry comes back.
     await services.repo.remove('journal', NEW_ID);
