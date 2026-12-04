@@ -37,10 +37,10 @@
 4. **默认值**：`record_tables.name = ''`（CHECK 要求未清空时非空白）、`columns = '[]'`、`chart = {"sum_column":null,"group_column":null,"date_column":null,"period":"month"}`；`record_rows.table_id` 默认全零 UUID（同 `event_overrides.event_id`）、`cells = '{}'`、`cell_colors = '{}'`、`row_color = null`。
 5. **图表设置指向的列不存在、被隐藏或类型不对**：当作没选，不画那张图，设置里显示「（已失效）」。
 6. **状态 id 不在选项里**：显示灰色的「未知状态」，分类时归「未分类」。
-7. **列表上的「最近记录」**（设计 3 的「最近一次记录的日期」）：有可见日期列的表，取这一列里最晚的日期；没有日期列或所有行都没填日期，取最新一行的 `created_at`（本地日期）；没有行就不显示。表的列表按这个日期从新到旧排，相同或没有时按表的 `created_at` 新到旧。**编辑一条旧记录不会把表顶到前面。** 界面上写「最近记录 3月5日」。（审读后改；原稿用 `updated_at`）
+7. **列表上的「最近记录」**（设计 3 的「最近一次记录的日期」）：用的是**行排序用的同一个日期列**（第一个可见日期列），取有效行里这一列最晚的日期；没有日期列，或者有日期列但所有有效行的日期都空着，取最新一行的 `created_at`（本地日期）；没有行就不显示。表的列表按这个日期从新到旧排，相同或没有时按表的 `created_at` 新到旧。**改一条旧记录的名称或金额不会改变列表顺序；改了它的日期会。** 界面上写「最近记录 3月5日」。（审读后改；原稿用 `updated_at`）
 8. **本机库**：`SCHEMA_VERSION = 6`，`oldVersion >= 1 && oldVersion < 6` 游标归零。
-9. **30 列的上限只算可见列**；连同已删除（隐藏）的列，一张表最多 60 列。可见列已满 30 时，「已删除的列」里的「恢复」不可用，旁边写「已有 30 列，先删掉一列再恢复」；总数满 60 时「增加列」不可用，旁边写「列太多了（含已删除的列），先彻底移除一些已删除的列」，「已删除的列」里多一个「彻底移除」（会清掉所有行里这一列的值，先确认）。（审读后补）
-10. **合计的精度**：每个合计（总合计、分类合计、每段合计）在加完之后立即用 `roundTotal(x) = Math.round(x * 1e8) / 1e8` 取整到 8 位小数，**显示、零值判断、正负判断、百分比都用取整后的同一个数**。所以同一分类 `0.1 + 0.2 − 0.3` 是 0，不画、不列。分类按**净额**归类：一笔退款记在净额仍为正的分类里，只是让这个分类变小。（审读后补）
+9. **30 列的上限只算可见列**；连同已删除（隐藏）的列，一张表最多 60 列。可见列已满 30 时，「已删除的列」里的「恢复」不可用，旁边写「已有 30 列，先删掉一列再恢复」；总数满 60 时「增加列」不可用，旁边写「列太多了（含已删除的列），先彻底移除一些已删除的列」，「已删除的列」里多一个「彻底移除」。**彻底移除只删列的定义**（列名、类型、代号表或状态），不去改任何一行：各行里这一列的旧值和手动颜色原样留着，以后不再显示、不进合计图表搜索和 CSV，但完整 JSON 备份里仍有。这样不用一次改写所有行，也不怕另一台设备离线时对这一列的修改晚到——晚到的修改只是写进一个已经没有定义的键，同样不显示。新列总是新 id，不会和旧值撞上。确认框写：「彻底移除『{列名}』？列的设置会被删除，无法恢复。各行里这一列的旧内容不会再显示，但仍保留在完整备份里。」按钮「彻底移除」。（审读后补，再按第二轮审读改清楚删除范围）
+10. **合计的精度**：每个合计（总合计、分类合计、每段合计）在加完之后立即用 `roundTotal(x) = Math.round(x * 1e8) / 1e8` 取整到 8 位小数，**显示、零值判断、正负判断、百分比都用取整后的同一个数**。所以同一分类 `0.1 + 0.2 − 0.3` 是 0，不画、不列。分类按**净额**归类：一笔退款记在净额仍为正的分类里，只是让这个分类变小。**显示合计和图例金额时最多显示 8 位小数（去掉末尾的 0）**，所以取整后不为零的数显示出来也不会是「0」；比 0.000000005 更小的数取整后就是 0，按零处理（不画、不列）。（审读后补）
 11. **导入时的父表检查**：前端只检查 `table_id` 的格式（小写 UUID），**不**要求它指向文件里的表；「文件里或云端有这张表」由服务器在导入的同一个事务里检查，两处都没有时整个文件零写入。（审读后改：原稿照 `event_overrides` 在前端要求父表在文件里，会挡住指向云端已有表的行）
 
 ## Review Focus
@@ -176,6 +176,7 @@ it('an unknown status id shows 未知状态 raw', () => { /* … */ });
 it('numbers show with their unit before or after, and 0.1 + 0.2 shows as 0.3', () => { /* … */ });
 it('rowSummary joins the visible non-empty cells with " · "', () => { expect(rowSummary(t, row)).toBe('3月5日 · 1 乐高 · $300'); });
 it('rows sort by the first visible date column, newest first, then by created_at; without a date column by created_at', () => { /* … */ });
+it('a group of 0.00000001 is drawn and its amount shows 0.00000001, not 0; a group of 0.000000001 rounds to 0 and is dropped', () => { /* 决定 10 */ });
 it('groupTotals: 0.1 + 0.2 − 0.3 in one group is 0 and is dropped; a refund in a group whose net is still positive only makes it smaller', () => { /* 决定 10 */ });
 it('groupTotals: biggest first, shares over positive groups only, negatives listed without share, zero groups dropped', () => {
   // 食物 450, 乐高 300, 退款 -30, 空 0 → [食物 share 0.6, 乐高 0.4, 退款 share null]
@@ -248,7 +249,8 @@ it('cards and grid survive a column changed to another type, a hidden column, an
 ```tsx
 it('settings: rename, add a column of each type, rename, move up and down, change type without touching data', async () => { /* … */ });
 it('settings: deleting a column hides it; 已删除的列 restores it with its data', async () => { /* … */ });
-it('settings: with 30 visible columns 恢复 is disabled with 已有 30 列，先删掉一列再恢复; with 60 in all 增加列 is disabled; 彻底移除 asks first and clears that column in every row', async () => { /* 决定 9 */ });
+it('settings: with 30 visible columns 恢复 is disabled with 已有 30 列，先删掉一列再恢复; with 60 in all 增加列 is disabled; 彻底移除 asks with the exact text of decision 9, removes only the column definition and writes no row', async () => { /* 决定 9：没有任何 record_rows 的排队操作 */ });
+it('最近记录 uses the sort date column; with all its dates empty it falls back to the newest row\'s created_at; changing a row\'s date reorders the list', async () => { /* 决定 7 */ });
 it('settings: edit a code list (add, rename, reorder, remove) and status options with a colour from the 8', async () => { /* … */ });
 it('settings: pick 合计哪一列 / 按哪一列分类 / 按哪一列看时间 and 每周/每月; a broken choice shows （已失效）', async () => { /* … */ });
 it('settings: 删除这张表 moves it to the trash', async () => { /* … */ });
@@ -314,5 +316,5 @@ it('the CSV survives a hidden column, a changed type and an unknown status', () 
   6. 两台设备断网，同一行一台改金额一台改类型，联网后两格都在。
   7. 删一列再从「已删除的列」恢复，数据还在；删表进回收站再恢复，行都回来。
   8. 搜「食物」找到填了 2 的行并跳过去；导出 Markdown 压缩包里有 `records/购物.csv`，Excel 打开中文正常。
-  9. **新旧版本混用**（部署时先做）：数据库推好后，一台设备先别更新（停在阶段 6），另一台更新后新建一张记录表并记一笔；旧版那台照常改待办、写日记并同步，都正常；旧版那台再更新，能拉到那张记录表。
+  9. **新旧版本混用**（部署时先做）：数据库推好后，一台设备先别更新（停在阶段 6），另一台更新后新建一张记录表并记一笔，再改一条待办、写一段日记。通过条件：① 旧版那台能上传自己新改的待办和日记（新版那台拉得到）；② 旧版那台能拉到新版那台对待办和日记的修改；③ 旧版那台更新后，能拉到那张记录表和那一笔。
 - [ ] **Step 2: 提交**：`git add docs/superpowers/plans/verification.md && git commit -m "docs: stage 7 verification results"`
