@@ -112,3 +112,27 @@ describe('performance', () => {
     expect(best).toBeLessThan(50);
   });
 });
+
+describe('edge cases', () => {
+  it('a week across a year end and months across a year', () => {
+    const rows = [row({ d: '2025-12-29', n: 1 }), row({ d: '2026-01-04', n: 2 }), row({ d: '2026-01-05', n: 4 }), row({ d: '2025-12-31', n: 8 })];
+    const w = periodTotals(table([NUM, DATE], { period: 'week' }), rows, { end: '2026-01-05', count: 2 });
+    expect(w.map((x) => [x.key, x.total])).toEqual([['2025-12-29', 11], ['2026-01-05', 4]]);
+    const m = periodTotals(table([NUM, DATE]), rows, { end: '2026-02', count: 3 });
+    expect(m.map((x) => [x.key, x.total, x.label])).toEqual([['2025-12', 9, '12月'], ['2026-01', 6, '1月'], ['2026-02', 0, '2月']]);
+  });
+  it('duplicate legend codes group under the first entry', () => {
+    const dup = col({ id: 'c', type: 'code', legend: [{ code: '1', label: '甲' }, { code: '1', label: '乙' }, { code: '2', label: '丙' }] });
+    const g = groupTotals(table([NUM, dup]), [row({ c: '1', n: 5 }), row({ c: '2', n: 3 })]);
+    expect(g.map((x) => [x.label, x.color])).toEqual([['1 甲', 'green'], ['2 丙', 'blue']]);
+  });
+  it('a wrong-type value in a group column goes to 未分类', () => {
+    const g = groupTotals(table([NUM, CODE]), [row({ c: 7, n: 2 }), row({ c: true, n: 3 })]);
+    expect(g.map((x) => [x.label, x.total])).toEqual([['未分类', 5]]);
+  });
+  it('a cell of 1e-9 adds nothing visible; huge totals keep finite shares', () => {
+    expect(groupTotals(table([NUM, CODE]), [row({ c: '1', n: 1e-9 })])).toEqual([]);
+    const g = groupTotals(table([NUM, CODE]), [row({ c: '1', n: 1e301 }), row({ c: '2', n: 1e301 })]);
+    expect(g.map((x) => x.share)).toEqual([0.5, 0.5]);
+  });
+});

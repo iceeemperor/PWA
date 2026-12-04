@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RecordColumn, RecordRowRecord, RecordTableFields } from '../../src/domain/types';
-import { cellView, latestRecordDate, rowSummary, sortRows, visibleColumns } from '../../src/records/cells';
+import { cellView, formatNumber, latestRecordDate, roundTotal, rowSummary, sortRows, visibleColumns } from '../../src/records/cells';
 
 const col = (o: Partial<RecordColumn> & Pick<RecordColumn, 'id' | 'type'>): RecordColumn => ({ name: o.id, hidden: false, ...o });
 const DATE = col({ id: 'd', type: 'date' });
@@ -91,5 +91,28 @@ describe('latestRecordDate', () => {
 describe('visibleColumns', () => {
   it('skips hidden columns', () => {
     expect(visibleColumns(table([DATE, { ...CODE, hidden: true }])).map((c) => c.id)).toEqual(['d']);
+  });
+});
+
+describe('edge cases', () => {
+  it('roundTotal leaves huge and large values alone', () => {
+    expect(roundTotal(1e301)).toBe(1e301);
+    expect(roundTotal(-1e308)).toBe(-1e308);
+    expect(roundTotal(1e15 + 0.1)).toBe(1e15 + 0.1);
+    expect(roundTotal(0.1 + 0.2)).toBe(0.3);
+    expect(formatNumber(1e301)).not.toContain('NaN');
+  });
+  it('an unknown manual colour counts as none', () => {
+    const bad = { cell_colors: { s: 'pink', c: 'pink' } } as unknown as Partial<RecordRowRecord>;
+    expect(cellView(STATUS, row({ s: 'o1' }, bad)).color).toBe('green');
+    expect(cellView(CODE, row({ c: '1' }, bad)).color).toBeNull();
+    expect(cellView(NUM, row({ n: 'x' }, { cell_colors: { n: 'pink' } as never })).color).toBe('gray');
+  });
+  it('duplicate legend codes: the first one wins', () => {
+    const dup = col({ id: 'c', type: 'code', legend: [{ code: '1', label: '甲' }, { code: '1', label: '乙' }] });
+    expect(cellView(dup, row({ c: '1' })).text).toBe('1 甲');
+  });
+  it('a tiny value shows as 0 without a minus sign', () => {
+    expect(cellView(col({ id: 'n', type: 'number' }), row({ n: -1e-9 })).text).toBe('0');
   });
 });

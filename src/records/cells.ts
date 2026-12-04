@@ -1,6 +1,7 @@
 // Pure display logic for record tables: how a cell shows, the one-line row summary, row order and the "latest record"
 // date. A cell whose value does not fit its column (the column was changed on another device) shows its raw text in
 // grey; nothing here throws or drops a value.
+import { RECORD_COLORS } from '../domain/types';
 import type { RecordColor, RecordColumn, RecordRowFields, RecordRowRecord, RecordTableFields } from '../domain/types';
 import { deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
 
@@ -9,8 +10,12 @@ export function visibleColumns(t: RecordTableFields): RecordColumn[] {
   return t.columns.filter((c) => !c.hidden);
 }
 
+const MAX_ROUNDABLE = Number.MAX_SAFE_INTEGER / 1e8;
+
 /** Round a total to 8 decimals (decision 10). Used for display, the zero check, the sign and the shares alike. */
 export function roundTotal(x: number): number {
+  // Above 2^53 / 1e8 a double cannot carry 8 fraction digits (and x * 1e8 may overflow): leave it as it is.
+  if (!Number.isFinite(x) || Math.abs(x) >= MAX_ROUNDABLE) return x;
   const r = Math.round(x * 1e8) / 1e8;
   return r === 0 ? 0 : r; // no -0
 }
@@ -58,7 +63,9 @@ export interface CellView {
 
 export function cellView(col: RecordColumn, row: RecordRowFields): CellView {
   const v = row.cells[col.id];
-  const manual = row.cell_colors[col.id] ?? null;
+  const stored = row.cell_colors[col.id];
+  // A colour name written by another device that this app does not know counts as no manual colour.
+  const manual = RECORD_COLORS.includes(stored) ? stored : null;
   if (v === undefined || v === '') return { text: '', color: manual, raw: false };
   const raw = (): CellView => ({ text: String(v), color: manual ?? 'gray', raw: true });
   switch (col.type) {
