@@ -79,8 +79,8 @@ describe('record rows edited on two devices', () => {
     const id = await sharedRow({ [NAME]: '午饭', [AMOUNT]: 30, [KIND]: '2' });
     await a.repo.update('record_rows', id, { cells: { [AMOUNT]: 32.5 } });
     await b.repo.update('record_rows', id, { cells: { [KIND]: '1' } });
-    expect(await a.engine.sync()).toMatchObject({ outcome: 'ok', copies: 0, failed: 0 });
-    expect(await b.engine.sync()).toMatchObject({ outcome: 'ok', copies: 0, failed: 0 });
+    expect(await a.engine.sync()).toMatchObject({ outcome: 'ok', conflicts: 0, copies: 0, failed: 0 });
+    expect(await b.engine.sync()).toMatchObject({ outcome: 'ok', conflicts: 0, copies: 0, failed: 0 });
     await a.engine.sync();
     await expectEverywhere({ [id]: { [NAME]: '午饭', [AMOUNT]: 32.5, [KIND]: '1' } });
   });

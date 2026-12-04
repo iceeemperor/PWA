@@ -858,6 +858,30 @@ describe('record field rules: odd shapes', () => {
     await expect(t.pg.query(`insert into record_rows (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
     await expect(t.pg.query(`insert into record_rows (id, user_id, row_color) values ($1, $2, 'pink')`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
   });
+  it('a cell number beyond the double range (JavaScript reads it as Infinity) is refused; the largest double is not', async () => {
+    // JSON.stringify cannot write 1e400, so the JSON text is built by hand.
+    const rowJson = (n: string) => `{"table_id":"${goodRecordRow().table_id}","cells":{"a":${n}},"cell_colors":{},"row_color":null}`;
+    const pushRaw = async (n: string) => {
+      await t.asUser(A);
+      const opJson = `{"op_id":"${randomUUID()}","id":"${randomUUID()}","kind":"insert","base_rev":null,"fields":${rowJson(n)}}`;
+      return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', ['record_rows', opJson])).rows[0].r.status;
+    };
+    const rawInsert = async (n: string) => {
+      await t.asRole('postgres');
+      return t.pg.query(`insert into record_rows (id, user_id, table_id, cells) select $1, $2, r.table_id, r.cells
+         from jsonb_populate_record(null::record_rows, $3::jsonb) r`, [randomUUID(), A, rowJson(n)]);
+    };
+    expect(JSON.parse('1e400')).toBe(Number.POSITIVE_INFINITY);
+    for (const n of ['1e400', '-1e400', '1.7976931348623159e308']) {
+      expect(await pushRaw(n), n).toBe('invalid');
+      await expect(rawInsert(n), n).rejects.toThrow(/check constraint/);
+    }
+    for (const n of ['1.7976931348623157e308', '-1.7976931348623157e308', '5e-324']) {
+      expect(await pushRaw(n), n).toBe('applied');
+      await expect(rawInsert(n), n).resolves.toBeDefined();
+    }
+  });
+
   it('a wrong JSON type is refused by push_change: a numeric name or table_id, a list row_color, cells as text', async () => {
     expect(await recordPushAccepts('record_tables', goodRecordTable({ name: 5 }))).toBe(false);
     expect(await recordPushAccepts('record_rows', goodRecordRow({ row_color: ['red'] }))).toBe(false);

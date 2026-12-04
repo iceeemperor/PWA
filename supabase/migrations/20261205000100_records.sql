@@ -46,8 +46,10 @@
 -- surrogate: Postgres text and jsonb refuse them before any CHECK runs. A JSON number is always finite.
 
 -- 1. Helpers. immutable, so a CHECK may call them. They return false (never null, never an error) for a value of the
--- wrong shape. plpgsql, so every shape test runs before anything that would raise on another shape (an SQL AND does
--- not promise an order). Used by CHECKs and push_fields_problem only; nobody calls them through the API.
+-- wrong shape. The tests that would raise on another shape (jsonb_array_length, jsonb_object_keys, jsonb_each) run
+-- only after a separate plpgsql IF has checked the shape (an SQL AND or OR does not promise an order); once that check
+-- has passed, nothing in the OR-chained tests that follow can raise. Used by CHECKs and push_fields_problem only;
+-- nobody calls them through the API.
 
 create function record_id_ok(p jsonb) returns boolean
 language sql immutable
@@ -210,7 +212,9 @@ begin
      where e.key = '' or char_length(e.key) > 40
         or case jsonb_typeof(e.value)
              when 'boolean' then false
-             when 'number' then false
+             -- jsonb holds any decimal; JavaScript reads one beyond the double range as Infinity, which the client
+             -- refuses. The cast runs only for a number.
+             when 'number' then abs((e.value #>> '{}')::numeric) > 1.7976931348623157e308
              when 'string' then char_length(e.value #>> '{}') > 2000
              else true
            end);
@@ -436,7 +440,9 @@ revoke execute on function public.push_fields_problem(text, jsonb, text[]) from 
 --     jsonb_strip_nulls: the edit's keys replace the stored ones, a null clears its key, the other keys stay. The merged
 --     row is what push_fields_problem and the CHECKs see. row_color and table_id are replaced as usual. The result is
 --     kept in applied_ops like any other, so a replayed op_id returns it and merges nothing again. A stale edit (base_rev
---     not the stored rev) still reports conflict true, and makes no copy (copy_fields is empty for both tables).
+--     not the stored rev) of a row is not a conflict (conflict false): a merge by cell loses nothing (design 5). A
+--     stale edit of a record table still reports conflict true (columns and chart are replaced whole, the last
+--     writer wins). Neither makes a copy (copy_fields is empty for both tables).
 --   * an insert of a new id is not merged: its cells are stored as they come, so a null cell there is invalid.
 create or replace function push_change(p_table text, p_op jsonb) returns jsonb
 language plpgsql
@@ -622,7 +628,9 @@ begin
                                     'message', v_problem);
         end if;
         select coalesce(jsonb_object_agg(x, v_fields -> x), '{}') into v_fields from unnest(v_cols) x;
-        v_conflict := v_kind = 'update' and v_base_rev is distinct from (v_row ->> 'rev')::bigint;
+        -- A record row's cells were merged above, so a stale edit of one loses nothing: not a conflict.
+        v_conflict := v_kind = 'update' and v_base_rev is distinct from (v_row ->> 'rev')::bigint
+                      and p_table <> 'record_rows';
         -- A copy keeps the whole old content when this edit overwrites a copy_fields value it did not see.
         if v_conflict and exists (
           select 1 from public.sync_tables s, unnest(s.copy_fields) f

@@ -103,12 +103,23 @@ describe('record tables: the brief', () => {
     // Both devices last saw ins.rev.
     const a = await pushRow(op('update', R1, { cells: { amount: 20 } }, ins.rev));
     const b = await pushRow(op('update', R1, { cells: { kind: '2' } }, ins.rev));
-    expect(a).toMatchObject({ status: 'applied', copies: 0 });
-    expect(b).toMatchObject({ status: 'applied', copies: 0 });
+    expect(a).toMatchObject({ status: 'applied', conflict: false, copies: 0 });
+    // Stale, but a merge by cell loses nothing: not a conflict (design 5).
+    expect(b).toMatchObject({ status: 'applied', conflict: false, copies: 0 });
     expect(b.record.cells).toEqual({ amount: 20, kind: '2', name: '午饭' });
     const c = await pushRow(op('update', R1, { cells: { amount: 30 } }, ins.rev));
-    expect(c).toMatchObject({ status: 'applied', copies: 0 });
+    expect(c).toMatchObject({ status: 'applied', conflict: false, copies: 0 });
     expect((await rowOf(R1)).cells).toEqual({ amount: 30, kind: '2', name: '午饭' });
+    expect(await noteCount()).toBe(0);
+  });
+
+  it('a stale record_rows update is not a conflict; a stale record_tables update still is (replaced whole)', async () => {
+    const ins = await newRow(R1, { cells: { a: 1 } });
+    await pushRow(op('update', R1, { cells: { b: 2 } }, ins.rev));
+    expect(await pushRow(op('update', R1, { row_color: 'red' }, ins.rev))).toMatchObject({ status: 'applied', conflict: false, copies: 0 });
+    const tbl = await newTable(T1);
+    await pushTable(op('update', T1, { name: '新名' }, tbl.rev));
+    expect(await pushTable(op('update', T1, { name: '旧设备' }, tbl.rev))).toMatchObject({ status: 'applied', conflict: true, copies: 0 });
     expect(await noteCount()).toBe(0);
   });
 
