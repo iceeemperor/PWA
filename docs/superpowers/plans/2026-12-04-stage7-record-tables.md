@@ -137,7 +137,8 @@ it('two devices add a row each offline: both rows on both devices', async () => 
 it('pending edits survive a pull: A offline clears 金额 and edits 名称, B edits 类型 and syncs; A pulls before pushing', async () => {
   // A 待推送期间（拉取后、推送前）本机这一行：金额已清空、名称是 A 的、类型是 B 的；
   // A 推送后两台设备都是：金额空、名称 A 的、类型 B 的。（审读后补）
-});```
+});
+```
 
 - [ ] **Step 2: 运行确认失败**：`npx vitest run tests/db tests/sync --testTimeout=10000`。
 - [ ] **Step 3: 实现。** 以 `20261201000100_journal.sql` 里最新的 `push_change`、`import_backup` 和最新的 `purge_expired` 为底 `create or replace`，权限重写一遍；子表清理和导入顺序照 `20261128000100_recurrence.sql` 里 `event_overrides` 的做法（「父先于子」的固定顺序里把 `record_tables`、`record_rows` 加进去）。
