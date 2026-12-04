@@ -16,7 +16,7 @@ const backup = {
   format: 'productivity-app-export',
   version: 1,
   exported_at: '2026-01-01T00:00:00Z',
-  tables: { events: [], event_overrides: [], todos: [], notes: [], journal: [] },
+  tables: { events: [], event_overrides: [], todos: [], notes: [], journal: [], record_tables: [], record_rows: [] },
 } as BackupFile;
 
 describe('mapSupabaseError', () => {

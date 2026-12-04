@@ -2,11 +2,11 @@ import type { IDBPTransaction } from 'idb';
 import { newId as defaultNewId, isUuid } from '../domain/ids';
 import { isNetworkLikeMessage } from '../domain/network-errors';
 import { TABLES } from '../domain/types';
-import { contentKeys, defaultsOf } from '../domain/tables';
+import { contentKeys, defaultsOf, editedValue } from '../domain/tables';
 import type {
+  ChangesOf,
   CommonFields,
   EventFields,
-  FieldsOf,
   NewFields,
   JournalFields,
   NoteFields,
@@ -14,6 +14,8 @@ import type {
   OverrideFields,
   QueuedOp,
   RecordOf,
+  RecordRowFields,
+  RecordTableFields,
   TableName,
   TodoFields,
 } from '../domain/types';
@@ -23,6 +25,7 @@ import { validateJournalFields } from './validate-journal-fields';
 import { validateNoteFields } from './validate-note-fields';
 import { InvalidRecordError, validateTodoFields } from './validate-fields';
 import { validateOverrideFields } from './validate-override-fields';
+import { validateRecordRowFields, validateRecordTableFields } from './validate-record-fields';
 import { searchRecords, type SearchOptions, type SearchResult, type SearchTextCache } from '../search/search';
 
 export { InvalidRecordError };
@@ -100,8 +103,12 @@ export interface UpdateOptions {
 
 export interface Repo {
   create<T extends TableName>(t: T, f: NewFields<T>, o?: CreateOptions): Promise<RecordOf<T>>;
-  /** Edits the given fields. A trashed record or a tombstone cannot be edited. */
-  update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>, o?: UpdateOptions): Promise<RecordOf<T>>;
+  /**
+   * Edits the given fields. A trashed record or a tombstone cannot be edited. A MERGED_FIELDS field (a record row's
+   * `cells`, `cell_colors`) is merged by key: the record keeps the keys the edit does not name, a null removes one, and
+   * the queued op carries only the edit's keys.
+   */
+  update<T extends TableName>(t: T, id: string, changes: ChangesOf<T>, o?: UpdateOptions): Promise<RecordOf<T>>;
   /** Moves the record to the trash. Already trashed: nothing happens. */
   remove(t: TableName, id: string): Promise<void>;
   /** Takes the record out of the trash. Not trashed: nothing happens. A tombstone cannot be restored. */
@@ -168,6 +175,14 @@ const SPECS: Record<TableName, TableSpec> = {
   event_overrides: {
     defaults: () => defaultsOf('event_overrides') as unknown as Record<string, unknown>,
     validate: (f) => validateOverrideFields(f as unknown as OverrideFields),
+  },
+  record_tables: {
+    defaults: () => defaultsOf('record_tables') as unknown as Record<string, unknown>,
+    validate: (f) => validateRecordTableFields(f as unknown as RecordTableFields),
+  },
+  record_rows: {
+    defaults: () => defaultsOf('record_rows') as unknown as Record<string, unknown>,
+    validate: (f) => validateRecordRowFields(f as unknown as RecordRowFields),
   },
 };
 
@@ -306,17 +321,20 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
       });
     },
 
-    async update<T extends TableName>(t: T, id: string, changes: Partial<FieldsOf<T>>, o?: UpdateOptions): Promise<RecordOf<T>> {
+    async update<T extends TableName>(t: T, id: string, changes: ChangesOf<T>, o?: UpdateOptions): Promise<RecordOf<T>> {
       const patch = contentOf(t, changes);
       return write(t, async (tx) => {
         const current = await load(tx, t, id);
         if (current.deleted_at !== null) throw new TrashedRecordError(`The ${t} record ${id} is in the trash`);
         if (Object.keys(patch).length === 0) return { result: typed<T>(current), changed: false };
+        // What the edit leaves in each field: the patch's value, or for a MERGED_FIELDS field the stored keys with the
+        // patch's laid on (decision 2). The queued op still carries the patch as given, nulls included.
+        const edited = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, editedValue(t, k, current[k], v)]));
         // The whole record as it will be, not just the patch: a rule can span fields (an event's end and its stored
         // start). Synchronous, so the transaction stays open.
-        SPECS[t].validate({ ...SPECS[t].defaults(), ...contentOf(t, current), ...patch }, new Set(Object.keys(patch)));
+        SPECS[t].validate({ ...SPECS[t].defaults(), ...contentOf(t, current), ...edited }, new Set(Object.keys(patch)));
         // `rev` stays: it is the server's, and the op's base_rev tells the server which version this edit saw.
-        const next: StoredRecord = { ...current, ...patch, updated_at: now().toISOString() };
+        const next: StoredRecord = { ...current, ...edited, updated_at: now().toISOString() };
         await tx.objectStore(t).put(next);
         await enqueue(tx, t, id, 'update', o?.baseRev === undefined ? current.rev : Math.min(o.baseRev, current.rev), patch);
         return { result: typed<T>(next), changed: true };

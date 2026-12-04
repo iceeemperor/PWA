@@ -4,6 +4,7 @@ import { validateEventFields } from '../data/validate-event-fields';
 import { validateJournalFields } from '../data/validate-journal-fields';
 import { validateNoteFields } from '../data/validate-note-fields';
 import { validateOverrideFields } from '../data/validate-override-fields';
+import { validateRecordRowFields, validateRecordTableFields } from '../data/validate-record-fields';
 import { isUuid } from '../domain/ids';
 import {
   BACKUP_FORMAT,
@@ -15,6 +16,8 @@ import {
   type JournalFields,
   type NoteFields,
   type OverrideFields,
+  type RecordRowFields,
+  type RecordTableFields,
 } from '../domain/types';
 
 export type ValidationResult = { ok: true; backup: BackupFile } | { ok: false; errors: string[] };
@@ -24,11 +27,12 @@ export const MAX_VALIDATION_ERRORS = 20;
 /**
  * child table -> { column -> parent table }. Checked within the file only, and only when the file has rows of the
  * parent table: a file with overrides and no events may belong to events the cloud already holds, and the server's
- * import_backup checks that half.
+ * import_backup checks that half. record_rows has no entry (stage 7 decision 11): a row's table may be in the cloud
+ * even when the file has other tables, so only the cloud's import checks it; the file check covers table_id's format.
  */
 export const REFERENCES: Record<string, Record<string, string>> = { event_overrides: { event_id: 'events' } };
 
-const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'notes', 'journal', 'events', 'event_overrides'];
+const SUPPORTED_TABLES: readonly BackupTableKey[] = ['todos', 'notes', 'journal', 'events', 'event_overrides', 'record_tables', 'record_rows'];
 
 const datetime = z.iso.datetime({ offset: true });
 
@@ -147,7 +151,55 @@ const journalSchema = z
     }
   });
 
-const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = { todos: todoSchema, notes: noteSchema, journal: journalSchema, events: eventSchema, event_overrides: overrideSchema };
+// A record table row and a record row (stage 7): the common fields, then every content key, through the Repo's validators.
+const RECORD_TABLE_KEYS = ['name', 'columns', 'chart'] as const satisfies readonly (keyof RecordTableFields)[];
+const recordTableSchema = z
+  .strictObject({
+    id: z.string().refine(isUuid, 'must be a UUID'),
+    created_at: datetime.refine(isCreatedAt, 'must lie between the years 2000 and 9999'),
+    updated_at: datetime,
+    deleted_at: datetime.nullable(),
+    ...(Object.fromEntries(RECORD_TABLE_KEYS.map((k) => [k, z.unknown()])) as Record<(typeof RECORD_TABLE_KEYS)[number], z.ZodUnknown>),
+  })
+  .superRefine((row, ctx) => {
+    const missing = RECORD_TABLE_KEYS.filter((k) => !Object.hasOwn(row, k));
+    if (missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `missing field(s) ${missing.join(', ')}` });
+      return;
+    }
+    try {
+      validateRecordTableFields(row as unknown as RecordTableFields);
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', message: e instanceof Error ? e.message : 'is not a valid record table' });
+    }
+  });
+
+const RECORD_ROW_KEYS = ['table_id', 'cells', 'cell_colors', 'row_color'] as const satisfies readonly (keyof RecordRowFields)[];
+const recordRowSchema = z
+  .strictObject({
+    id: z.string().refine(isUuid, 'must be a UUID'),
+    created_at: datetime.refine(isCreatedAt, 'must lie between the years 2000 and 9999'),
+    updated_at: datetime,
+    deleted_at: datetime.nullable(),
+    ...(Object.fromEntries(RECORD_ROW_KEYS.map((k) => [k, z.unknown()])) as Record<(typeof RECORD_ROW_KEYS)[number], z.ZodUnknown>),
+  })
+  .superRefine((row, ctx) => {
+    const missing = RECORD_ROW_KEYS.filter((k) => !Object.hasOwn(row, k));
+    if (missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `missing field(s) ${missing.join(', ')}` });
+      return;
+    }
+    try {
+      validateRecordRowFields(row as unknown as RecordRowFields);
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', message: e instanceof Error ? e.message : 'is not a valid record row' });
+    }
+  });
+
+const rowSchemas: Partial<Record<BackupTableKey, z.ZodType>> = {
+  todos: todoSchema, notes: noteSchema, journal: journalSchema, events: eventSchema, event_overrides: overrideSchema,
+  record_tables: recordTableSchema, record_rows: recordRowSchema,
+};
 
 /** Key names come from the file: long ones are cut so an error message stays readable. */
 const MAX_KEY_IN_MESSAGE = 40;

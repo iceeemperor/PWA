@@ -3,6 +3,7 @@ import { openLocalDb, type LocalDb } from '../../src/data/local-db';
 import { createRepo } from '../../src/data/repo';
 import { buildBackup } from '../../src/backup/export-json';
 import { MAX_VALIDATION_ERRORS, parseAndValidateBackup, validateBackup } from '../../src/backup/validate';
+import { goodRecordRow, goodRecordTable, RECORD_ROW_CASES, RECORD_TABLE_CASES } from '../helpers/record-cases';
 
 const ID = '22222222-2222-4222-8222-222222222222';
 const todo = (over: Record<string, unknown> = {}) => ({
@@ -287,5 +288,89 @@ describe('validateBackup: journal', () => {
   it('rejects a duplicate journal id within the file', () => {
     const j = journalRow();
     expect(validateBackup(withJournal([j, j]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+  });
+});
+
+describe('validateBackup: record tables and rows (stage 7)', () => {
+  const recordTable = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: crypto.randomUUID(), ...goodRecordTable(),
+    created_at: '2026-12-04T10:00:00.000Z', updated_at: '2026-12-04T10:00:00.000Z', deleted_at: null,
+    ...over,
+  });
+  const recordRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: crypto.randomUUID(), ...goodRecordRow(),
+    created_at: '2026-12-04T10:00:00.000Z', updated_at: '2026-12-04T10:00:00.000Z', deleted_at: null,
+    ...over,
+  });
+  const withRecords = (record_tables: unknown[], record_rows: unknown[]) => ({
+    ...withTodos([]), tables: { ...withTodos([]).tables, record_tables, record_rows },
+  });
+
+  it('accepts record tables and rows, trashed ones too, and keeps them', () => {
+    const t = recordTable();
+    const r = validateBackup(withRecords([t, recordTable({ deleted_at: '2026-12-05T10:00:00.000Z' })], [recordRow({ table_id: t.id })]));
+    expect(errorsOf(r)).toEqual([]);
+    if (r.ok) {
+      expect(r.backup.tables.record_tables).toHaveLength(2);
+      expect(r.backup.tables.record_rows).toHaveLength(1);
+    }
+  });
+
+  it('a record row pointing at a table that is not in the file passes the file check (the cloud may hold it); a bad table_id format does not', () => {
+    // Decision 11: even when the file has other tables, the row's table is the server's to check.
+    expect(validateBackup(withRecords([recordTable()], [recordRow()]))).toMatchObject({ ok: true });
+    expect(validateBackup(withRecords([], [recordRow()]))).toMatchObject({ ok: true });
+    for (const table_id of ['t1', 'ABCDEF00-0000-4000-8000-000000000001', null]) {
+      expect(errorsOf(validateBackup(withRecords([], [recordRow({ table_id })]))), String(table_id)).toEqual([
+        expect.stringMatching(/^record_rows\[0\]: table_id/),
+      ]);
+    }
+  });
+
+  it('runs the shared field rules on every row', () => {
+    for (const [name, fields, ok] of RECORD_TABLE_CASES) {
+      expect(validateBackup(withRecords([recordTable(fields)], [])).ok, name).toBe(ok);
+    }
+    for (const [name, fields, ok] of RECORD_ROW_CASES) {
+      expect(validateBackup(withRecords([], [recordRow(fields)])).ok, name).toBe(ok);
+    }
+  });
+
+  it('rejects unknown, server-managed and missing keys, naming the row and not echoing the value', () => {
+    for (const bad of [recordTable({ extra: 1 }), recordTable({ user_id: ID }), recordTable({ rev: 1 })]) {
+      expect(errorsOf(validateBackup(withRecords([bad], [])))[0]).toMatch(/^record_tables\[0\]: unknown field/);
+    }
+    for (const k of ['name', 'columns', 'chart', 'id', 'created_at']) {
+      const { [k]: _gone, ...rest } = recordTable();
+      expect(validateBackup(withRecords([rest], [])), k).toMatchObject({ ok: false, errors: [expect.stringMatching(/^record_tables\[0\]/)] });
+    }
+    for (const k of ['table_id', 'cells', 'cell_colors', 'row_color', 'id', 'updated_at']) {
+      const { [k]: _gone, ...rest } = recordRow();
+      expect(validateBackup(withRecords([], [rest])), k).toMatchObject({ ok: false, errors: [expect.stringMatching(/^record_rows\[0\]/)] });
+    }
+    const r = validateBackup(withRecords([], [recordRow({ cells: { a: 'secret-value'.repeat(200) } })]));
+    expect(errorsOf(r)[0]).toMatch(/^record_rows\[0\]: /);
+    expect(errorsOf(r).join()).not.toContain('secret-value');
+  });
+
+  it('rejects duplicate ids within each table', () => {
+    const t = recordTable();
+    const row = recordRow();
+    expect(validateBackup(withRecords([t, t], []))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+    expect(validateBackup(withRecords([], [row, row]))).toMatchObject({ ok: false, errors: [expect.stringContaining('duplicate')] });
+  });
+
+  it('round trip: buildBackup of record tables and rows passes', async () => {
+    const db = await openLocalDb(`validate-records-${Math.random()}`);
+    try {
+      const repo = createRepo(db, { userId: () => ID, now: () => new Date('2026-12-04T10:00:00.000Z') });
+      const t = await repo.create('record_tables', { name: '开销', columns: goodRecordTable().columns as never });
+      await repo.create('record_rows', { table_id: t.id, cells: { a: 1 }, row_color: 'red' });
+      const r = validateBackup(await buildBackup(db));
+      expect(errorsOf(r)).toEqual([]);
+      if (r.ok) expect([r.backup.tables.record_tables.length, r.backup.tables.record_rows.length]).toEqual([1, 1]);
+    } finally {
+      db.close();
+    }
   });
 });

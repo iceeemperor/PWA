@@ -1,6 +1,6 @@
 import type { IDBPTransaction } from 'idb';
 import type { LocalDb } from '../data/local-db';
-import { defaultsOf } from '../domain/tables';
+import { defaultsOf, editedValue, MERGED_FIELDS } from '../domain/tables';
 import { TABLES, type PullPage, type PushOp, type PushResult, type QueuedOp, type TableName } from '../domain/types';
 import { mergedPrefix } from '../journal/journal-merge';
 import { CloudError, type CloudClient, type CloudErrorKind } from './cloud';
@@ -82,17 +82,19 @@ function asLocal(rec: Record<string, unknown>): Stored {
 
 /**
  * The pulled server record with the record's pending ops laid on top in seq order, so local edits not yet pushed
- * stay visible. Insert/update ops bring their `fields`; delete/restore ops carry no fields (Repo queues `{}`), so
+ * stay visible. Insert/update ops bring their `fields` (a MERGED_FIELDS field merged by key, as the Repo and the server
+ * do, so another device's cells stay visible next to the queued ones); delete/restore ops carry no fields (Repo queues `{}`), so
  * the last of them decides deleted_at: restore → null, delete → the user's local trash time (else the server's,
  * else now). That matches settleApplied: while a delete/restore is queued, local deleted_at is the user's intent.
  * rev, purged_at and id always stay the server's.
  */
-function overlay(server: Stored, local: Stored | undefined, ops: QueuedOp[]): Stored {
+export function overlay(server: Stored, local: Stored | undefined, ops: QueuedOp[]): Stored {
   const merged: Stored = { ...server };
   let trash: 'delete' | 'restore' | undefined;
   for (const op of ops) {
-    if (op.kind === 'insert' || op.kind === 'update') Object.assign(merged, op.fields);
-    else trash = op.kind;
+    if (op.kind === 'insert' || op.kind === 'update') {
+      for (const [k, v] of Object.entries(op.fields)) merged[k] = editedValue(op.table, k, merged[k], v);
+    } else trash = op.kind;
   }
   if (trash === 'restore') merged.deleted_at = null;
   if (trash === 'delete') merged.deleted_at = local?.deleted_at ?? server.deleted_at ?? new Date().toISOString();
@@ -176,6 +178,8 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       const queue = tx.objectStore(QUEUE);
       await queue.delete(op.seq);
       let othersPending = false;
+      // The record's ops still to come, in seq order.
+      const laterOps: QueuedOp[] = [];
       // A queued delete or restore still to come decides the trash state locally, not the server.
       let trashStatePending = false;
       const keepBase = op.table === 'notes' && res.conflict && !((res.copies ?? 0) > 0);
@@ -185,6 +189,7 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
         if (later.table === op.table && later.id === op.id) {
           if (later.failed === null) {
             othersPending = true;
+            laterOps.push(later);
             if (later.kind === 'delete' || later.kind === 'restore') trashStatePending = true;
           }
           // Never lower: a replayed (stale) result can carry an older rev than the op already saw.
@@ -207,6 +212,10 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
       if (local && (local.purged_at !== null || local.rev > server.rev)) return;
       if (!local || !othersPending) {
         await store.put(server);
+      } else if (MERGED_FIELDS[op.table]) {
+        // Cells are merged by key on the server, so its record can hold another device's cells that the local copy
+        // lacks: show it with the edits still to come laid on top, as a pull does.
+        await store.put(overlay(server, local, laterOps));
       } else {
         await store.put({
           ...local,
