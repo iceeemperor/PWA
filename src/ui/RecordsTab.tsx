@@ -16,6 +16,8 @@ export interface RecordsTabProps {
 
 /** 待办 → 记录表: the list of tables, or one table. */
 export function RecordsTab({ services, open, onOpen }: RecordsTabProps) {
+  // A table just created opens with its settings shown, once.
+  const [created, setCreated] = useState<string | null>(null);
   if (open) {
     return (
       <RecordTablePage
@@ -23,11 +25,24 @@ export function RecordsTab({ services, open, onOpen }: RecordsTabProps) {
         services={services}
         tableId={open.tableId}
         focusRowId={open.rowId}
-        onBack={() => onOpen(null)}
+        startInSettings={created === open.tableId}
+        onBack={() => {
+          setCreated(null);
+          onOpen(null);
+        }}
       />
     );
   }
-  return <TableList services={services} onOpen={onOpen} />;
+  return (
+    <TableList
+      services={services}
+      onOpen={onOpen}
+      onCreated={(id) => {
+        setCreated(id);
+        onOpen({ tableId: id, rowId: null });
+      }}
+    />
+  );
 }
 
 const MAX_NAME = 100;
@@ -36,7 +51,7 @@ const MAX_NAME = 100;
  * Each table with its row count and 最近记录 (plan decision 7), the latest first; tables without rows come last, newest
  * table first. Only live rows count; a trashed table is not listed (useLiveRecords lists live records only).
  */
-function TableList({ services, onOpen }: { services: Services; onOpen: RecordsTabProps['onOpen'] }) {
+function TableList({ services, onOpen, onCreated }: { services: Services; onOpen: RecordsTabProps['onOpen']; onCreated: (id: string) => void }) {
   const { repo, engine } = services;
   const tables = useLiveRecords(repo, engine, 'record_tables');
   const rows = useLiveRecords(repo, engine, 'record_rows');
@@ -75,7 +90,7 @@ function TableList({ services, onOpen }: { services: Services; onOpen: RecordsTa
     });
     if (ok && id) {
       setName('');
-      onOpen({ tableId: id, rowId: null });
+      onCreated(id);
     }
   }
 

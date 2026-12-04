@@ -35,6 +35,12 @@ export function formatWithUnit(col: RecordColumn, x: number): string {
   return col.unit_position === 'before' ? `${unit}${n}` : `${n}${unit}`;
 }
 
+/** Like formatWithUnit, with a minus sign in front of the unit: −$30. */
+export function formatAmount(col: RecordColumn, x: number): string {
+  const r = roundTotal(x);
+  return r < 0 ? `−${formatWithUnit(col, -r)}` : formatWithUnit(col, r);
+}
+
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** Is this a real calendar date written as YYYY-MM-DD? */

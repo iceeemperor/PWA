@@ -2143,3 +2143,228 @@ button.restore {
 .record-menu button {
   min-height: 44px;
 }
+
+/* Record table: 「⋯」 menu and settings. */
+.record-table-more {
+  margin-left: auto;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 20px;
+  line-height: 1;
+}
+.record-table-menu {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.record-table-menu button {
+  min-height: 44px;
+}
+.record-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.record-settings h3 {
+  margin: 8px 0 0;
+  font-size: 16px;
+}
+.record-settings button,
+.record-settings input,
+.record-settings select {
+  min-height: 44px;
+}
+.record-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.record-settings-field input,
+.record-settings-field select {
+  color: var(--text);
+}
+.record-settings-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.record-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.record-settings-row > input[type='text'] {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.record-settings-row > .record-settings-code {
+  flex: 0 1 80px;
+}
+.record-settings-actions {
+  display: flex;
+  gap: 8px;
+}
+.record-settings-actions button {
+  min-width: 44px;
+}
+.record-settings-sub ul,
+.record-settings-deleted {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.record-settings-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.record-settings-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.record-settings-deleted li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.record-settings-deleted-name {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+}
+
+/* Record charts: hand-drawn SVG in stronger tones of the eight colours; a negative bar is lighter. */
+:root {
+  --chart-green: #5bb974;
+  --chart-red: #e57373;
+  --chart-blue: #5b8def;
+  --chart-yellow: #e6c14a;
+  --chart-orange: #f09a4a;
+  --chart-purple: #9c7ad9;
+  --chart-gray: #9aa0aa;
+  --chart-teal: #4db6ac;
+}
+.slice-green { stroke: var(--chart-green); background: var(--chart-green); }
+.slice-red { stroke: var(--chart-red); background: var(--chart-red); }
+.slice-blue { stroke: var(--chart-blue); background: var(--chart-blue); }
+.slice-yellow { stroke: var(--chart-yellow); background: var(--chart-yellow); }
+.slice-orange { stroke: var(--chart-orange); background: var(--chart-orange); }
+.slice-purple { stroke: var(--chart-purple); background: var(--chart-purple); }
+.slice-gray { stroke: var(--chart-gray); background: var(--chart-gray); }
+.slice-teal { stroke: var(--chart-teal); background: var(--chart-teal); }
+
+.record-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.donut {
+  display: flex;
+  gap: 16px;
+}
+.donut-below {
+  flex-direction: column;
+  align-items: stretch;
+}
+.donut-side {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.donut-ring {
+  width: 160px;
+  height: 160px;
+  flex: 0 0 auto;
+  align-self: center;
+}
+.donut-side .donut-ring {
+  align-self: flex-start;
+}
+.donut-empty {
+  margin: 0;
+}
+.donut-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.donut-legend li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.donut-swatch {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-top: 5px;
+  border-radius: 3px;
+}
+.donut-text {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.donut-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.donut-name {
+  overflow-wrap: anywhere;
+}
+.donut-share {
+  font-weight: 600;
+}
+.donut-amount {
+  font-size: 13px;
+  color: var(--muted);
+}
+.bars-chart {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  display: block;
+}
+.bar {
+  fill: var(--chart-blue);
+}
+.bar-neg {
+  fill: var(--rec-blue);
+  stroke: var(--chart-blue);
+  stroke-width: 1;
+}
+.bar-zero {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.bar-label {
+  font-size: 10px;
+  fill: var(--muted);
+}
+.bars-paging {
+  display: flex;
+  gap: 8px;
+}
+.bars-paging button {
+  min-width: 44px;
+  min-height: 44px;
+}

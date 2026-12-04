@@ -154,3 +154,16 @@ export function periodTotals(
     total: roundTotal(sums.get(key) ?? 0),
   }));
 }
+
+/** The key of the period that holds `date` (YYYY-MM-DD): its Monday for weeks, YYYY-MM for months. */
+export function periodKeyOf(period: 'week' | 'month', date: string): string {
+  return period === 'week' ? mondayOf(date) : date.slice(0, 7);
+}
+
+/** The key of the period `n` periods before `key` (n ≥ 0). */
+export function periodsBefore(period: 'week' | 'month', key: string, n: number): string {
+  if (period === 'week') return addDays(key, -7 * n);
+  let k = key;
+  for (let i = 0; i < n; i++) k = previousMonth(k);
+  return k;
+}
