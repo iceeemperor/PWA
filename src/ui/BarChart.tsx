@@ -25,13 +25,16 @@ export interface BarChartProps {
 
 /**
  * One bar per period (design 7.3), oldest on the left. A negative period goes down from the zero line in a lighter
- * colour. Weekly labels are written under every other bar so they do not run into each other.
+ * colour; a total too big to be a number draws no bar. Weekly labels are written under every other bar so they do not run into each other.
  */
 export function BarChart({ periods, format, period, onOlder, onNewer, atLatest }: BarChartProps) {
-  const max = Math.max(0, ...periods.map((p) => p.total));
-  const min = Math.min(0, ...periods.map((p) => p.total));
+  // A total that overflowed (±Infinity or NaN) is not drawn and does not set the scale.
+  const finite = periods.map((p) => p.total).filter((x) => Number.isFinite(x));
+  const max = Math.max(0, ...finite);
+  const min = Math.min(0, ...finite);
   const range = max - min || 1;
-  const zero = TOP + (max / range) * PLOT;
+  // All zero (or nothing drawable): the zero line sits at the bottom.
+  const zero = max === 0 && min === 0 ? TOP + PLOT : TOP + (max / range) * PLOT;
   const step = W / Math.max(periods.length, 1);
   const unit = period === 'week' ? '周' : '个月';
   const n = periods.length;
@@ -44,6 +47,7 @@ export function BarChart({ periods, format, period, onOlder, onNewer, atLatest }
         className="bars-chart"
       >
         {periods.map((p, i) => {
+          if (!Number.isFinite(p.total)) return null;
           const h = (Math.abs(p.total) / range) * PLOT;
           return (
             <rect

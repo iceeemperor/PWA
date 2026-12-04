@@ -332,13 +332,21 @@ function UnitEditor({ column, onChange }: { column: RecordColumn; onChange: (c: 
 
 function CodeEditor({ column, onChange }: { column: RecordColumn; onChange: (c: RecordColumn) => void }) {
   const legend = column.legend ?? [];
-  const set = (next: typeof legend) => onChange({ ...column, legend: next });
+  // Codes may be blank or repeated while typed, so each item gets a key that lives only in this draft (never saved);
+  // it moves with the item, and so does the focus.
+  const nextKey = useRef(0);
+  const newKey = () => `k${nextKey.current++}`;
+  const [keys, setKeys] = useState<string[]>(() => legend.map(newKey));
+  const itemKeys = keys.length === legend.length ? keys : legend.map((_, i) => keys[i] ?? `x${i}`);
+  const set = (next: typeof legend, nextKeys: string[]) => {
+    setKeys(nextKeys);
+    onChange({ ...column, legend: next });
+  };
   return (
     <div className="record-settings-sub">
       <ul aria-label="代号表">
         {legend.map((l, i) => (
-          // Codes may be blank or repeated while typed, so the position is the key.
-          <li key={i}>
+          <li key={itemKeys[i]}>
             <div className="record-settings-row" role="group" aria-label={`代号 ${i + 1}`}>
               <input
                 type="text"
@@ -346,29 +354,29 @@ function CodeEditor({ column, onChange }: { column: RecordColumn; onChange: (c: 
                 aria-label="代号"
                 maxLength={MAX_CODE}
                 value={l.code}
-                onChange={(e) => set(legend.map((x, j) => (j === i ? { ...x, code: e.target.value } : x)))}
+                onChange={(e) => set(legend.map((x, j) => (j === i ? { ...x, code: e.target.value } : x)), itemKeys)}
               />
               <input
                 type="text"
                 aria-label="含义"
                 maxLength={MAX_CODE_LABEL}
                 value={l.label}
-                onChange={(e) => set(legend.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                onChange={(e) => set(legend.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)), itemKeys)}
               />
-              <button type="button" aria-label="上移这个代号" disabled={i === 0} onClick={() => set(swap(legend, i, i - 1))}>
+              <button type="button" aria-label="上移这个代号" disabled={i === 0} onClick={() => set(swap(legend, i, i - 1), swap(itemKeys, i, i - 1))}>
                 ↑
               </button>
-              <button type="button" aria-label="下移这个代号" disabled={i === legend.length - 1} onClick={() => set(swap(legend, i, i + 1))}>
+              <button type="button" aria-label="下移这个代号" disabled={i === legend.length - 1} onClick={() => set(swap(legend, i, i + 1), swap(itemKeys, i, i + 1))}>
                 ↓
               </button>
-              <button type="button" aria-label="删除这个代号" onClick={() => set(legend.filter((_, j) => j !== i))}>
+              <button type="button" aria-label="删除这个代号" onClick={() => set(legend.filter((_, j) => j !== i), itemKeys.filter((_, j) => j !== i))}>
                 ✕
               </button>
             </div>
           </li>
         ))}
       </ul>
-      <button type="button" disabled={legend.length >= MAX_LEGEND} onClick={() => set([...legend, { code: '', label: '' }])}>
+      <button type="button" disabled={legend.length >= MAX_LEGEND} onClick={() => set([...legend, { code: '', label: '' }], [...itemKeys, newKey()])}>
         添加代号
       </button>
     </div>

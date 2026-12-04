@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { Services } from '../app/services';
 import type { RecordRowRecord } from '../domain/types';
 import { latestRecordDate, monthDay } from '../records/cells';
@@ -16,8 +16,12 @@ export interface RecordsTabProps {
 
 /** 待办 → 记录表: the list of tables, or one table. */
 export function RecordsTab({ services, open, onOpen }: RecordsTabProps) {
-  // A table just created opens with its settings shown, once.
+  // A table just created opens with its settings shown, once: the page reads it when it mounts, and it is cleared as
+  // soon as that page is shown (or another table is), so opening the table again later does not show them again.
   const [created, setCreated] = useState<string | null>(null);
+  useEffect(() => {
+    if (created !== null) setCreated(null);
+  }, [open?.tableId, open?.seq]);
   if (open) {
     return (
       <RecordTablePage
@@ -26,10 +30,7 @@ export function RecordsTab({ services, open, onOpen }: RecordsTabProps) {
         tableId={open.tableId}
         focusRowId={open.rowId}
         startInSettings={created === open.tableId}
-        onBack={() => {
-          setCreated(null);
-          onOpen(null);
-        }}
+        onBack={() => onOpen(null)}
       />
     );
   }

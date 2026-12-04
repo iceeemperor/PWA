@@ -159,3 +159,82 @@ it('bars: 12 periods with paging back; a negative period draws below the zero li
   expect(titles()[10]).toBe('11月16日那周 $20');
   expect(screen.getByRole('button', { name: '前 12 周' })).toBeEnabled();
 });
+
+/** Every attribute of every element in the page's SVGs. */
+function svgAttributes(): string[] {
+  return [...document.querySelectorAll('svg, svg *')].flatMap((el) => [...el.attributes].map((a) => `${a.name}=${a.value}`));
+}
+
+it('a total that overflows is listed but not drawn, and no NaN reaches the SVGs', async () => {
+  const t = await makeChartTable({ group: C_CODE, date: C_DATE });
+  await addRows(t.id, [
+    { [C_CODE]: '2', [C_DATE]: '2026-10-05', [C_AMOUNT]: 1e308 },
+    { [C_CODE]: '2', [C_DATE]: '2026-10-06', [C_AMOUNT]: 1e308 },
+    { [C_CODE]: '1', [C_DATE]: '2026-11-05', [C_AMOUNT]: 100 },
+  ]);
+  await openTable();
+  const donut = await screen.findByRole('img', { name: /^圆环图/ });
+  expect(donut.querySelectorAll('.donut-slice')).toHaveLength(1);
+  expect(legend()).toEqual([
+    ['2 食物', '', '$∞'],
+    ['1 乐高', '100%', '$100'],
+  ]);
+  const bars = [...screen.getByRole('img', { name: /^柱状图/ }).querySelectorAll('rect.bar')];
+  expect(bars).toHaveLength(11);
+  expect(bars.map((b) => b.querySelector('title')?.textContent)).not.toContain('2026年10月 $∞');
+  expect(svgAttributes().filter((a) => /NaN|Infinity/.test(a))).toEqual([]);
+});
+
+/** The bar chart's zero line and the bottom of its plot (the viewBox height less the label band). */
+function zeroLine() {
+  const chart = screen.getByRole('img', { name: /^柱状图/ });
+  const zero = Number(chart.querySelector('.bar-zero')!.getAttribute('y1'));
+  const bars = [...chart.querySelectorAll('rect.bar')];
+  return { zero, bars };
+}
+
+it('bars: all zero puts the zero line at the bottom', async () => {
+  const t = await makeChartTable({ date: C_DATE });
+  await addRows(t.id, [{ [C_DATE]: '2026-11-05', [C_AMOUNT]: 0 }]);
+  await openTable();
+  await screen.findByRole('img', { name: /^柱状图/ });
+  const { zero, bars } = zeroLine();
+  // Every bar is flat and sits on the line, which is below the whole plot area.
+  for (const b of bars) {
+    expect(Number(b.getAttribute('height'))).toBe(0);
+    expect(Number(b.getAttribute('y'))).toBe(zero);
+  }
+  expect(zero).toBe(158);
+});
+
+it('bars: only negative periods hang from a zero line at the top', async () => {
+  const t = await makeChartTable({ date: C_DATE });
+  await addRows(t.id, [{ [C_DATE]: '2026-11-05', [C_AMOUNT]: -40 }, { [C_DATE]: '2026-09-05', [C_AMOUNT]: -10 }]);
+  await openTable();
+  await screen.findByRole('img', { name: /^柱状图/ });
+  const { zero, bars } = zeroLine();
+  expect(zero).toBe(8);
+  const [sep, , nov] = bars.slice(-3);
+  for (const b of [sep, nov]) {
+    expect(b).toHaveClass('bar-neg');
+    expect(Number(b.getAttribute('y'))).toBe(zero);
+  }
+  expect(Number(nov.getAttribute('height'))).toBeCloseTo(150, 5);
+  expect(Number(sep.getAttribute('height'))).toBeCloseTo(37.5, 5);
+});
+
+it('bars: only positive periods stand on a zero line at the bottom', async () => {
+  const t = await makeChartTable({ date: C_DATE });
+  await addRows(t.id, [{ [C_DATE]: '2026-11-05', [C_AMOUNT]: 40 }, { [C_DATE]: '2026-09-05', [C_AMOUNT]: 10 }]);
+  await openTable();
+  await screen.findByRole('img', { name: /^柱状图/ });
+  const { zero, bars } = zeroLine();
+  expect(zero).toBe(158);
+  const [sep, , nov] = bars.slice(-3);
+  for (const b of [sep, nov]) {
+    expect(b).not.toHaveClass('bar-neg');
+    expect(Number(b.getAttribute('y')) + Number(b.getAttribute('height'))).toBeCloseTo(zero, 5);
+  }
+  expect(Number(nov.getAttribute('height'))).toBeCloseTo(150, 5);
+  expect(Number(sep.getAttribute('height'))).toBeCloseTo(37.5, 5);
+});

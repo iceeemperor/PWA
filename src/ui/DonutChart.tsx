@@ -1,5 +1,5 @@
 import type { groupTotals } from '../records/totals';
-import { useWideScreen } from './RecordTablePage';
+import { useWideScreen } from './useWideScreen';
 
 const SIZE = 160;
 const R = 60;
@@ -21,12 +21,20 @@ export interface DonutChartProps {
 /**
  * The share of each group (design 7.2): one slice per positive group; the list beside it (wide) or below it (narrow)
  * names every group with its share and amount, biggest first. A negative group is listed without a share and not
- * drawn; with nothing positive there is no ring, only the list and 没有可以画的数.
+ * drawn; with nothing positive there is no ring, only the list and 没有可以画的数. A total too big to be a number (an
+ * overflow to ±Infinity, or NaN) is listed but neither drawn nor counted in the shares.
  */
 export function DonutChart({ groups, format }: DonutChartProps) {
   const wide = useWideScreen();
-  const positive = groups.filter((g) => g.share !== null);
-  const text = (g: (typeof groups)[number]) => (g.share !== null ? `${g.label} ${percent(g.share)} ${format(g.total)}` : `${g.label} ${format(g.total)}`);
+  // Shares over the positive, finite groups only, so an overflowed group cannot turn every share into NaN.
+  const positive = groups.filter((g) => Number.isFinite(g.total) && g.total > 0);
+  const whole = positive.reduce((a, g) => a + g.total, 0);
+  const shares = new Map(positive.map((g) => [g.key, g.total / whole] as const));
+  const shareText = (g: (typeof groups)[number]) => {
+    const share = shares.get(g.key);
+    return share === undefined ? '' : percent(share);
+  };
+  const text = (g: (typeof groups)[number]) => [g.label, shareText(g), format(g.total)].filter((x) => x !== '').join(' ');
   // Each slice starts where the one before it ended, from 12 o'clock clockwise.
   let offset = 0;
   return (
@@ -34,7 +42,7 @@ export function DonutChart({ groups, format }: DonutChartProps) {
       {positive.length > 0 ? (
         <svg role="img" aria-label={`圆环图：${groups.map(text).join('，')}`} viewBox={`0 0 ${SIZE} ${SIZE}`} className="donut-ring">
           {positive.map((g) => {
-            const len = g.share! * CIRCLE;
+            const len = shares.get(g.key)! * CIRCLE;
             const slice = (
               <circle
                 key={g.key}
@@ -65,7 +73,7 @@ export function DonutChart({ groups, format }: DonutChartProps) {
             <span className="donut-text">
               <span className="donut-line">
                 <span className={`donut-name${g.key === 'none' || g.key.startsWith('u:') ? ' rec-raw' : ''}`}>{g.label}</span>
-                <span className="donut-share">{g.share !== null ? percent(g.share) : ''}</span>
+                <span className="donut-share">{shareText(g)}</span>
               </span>
               <span className="donut-amount">{format(g.total)}</span>
             </span>

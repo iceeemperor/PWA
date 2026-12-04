@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import type { RecordColumn } from '../../src/domain/types';
+import { RecordsTab, type RecordsTabProps } from '../../src/ui/RecordsTab';
 import { TodosPage } from '../../src/ui/TodosPage';
 import { createTestServices } from '../helpers/ui-services';
 import { C_AMOUNT, C_CODE, C_DATE, C_NOTE, C_STATUS, COLUMNS, makeTable, queuedOps, rowsOf, S_DONE, S_WAIT, setWide } from '../helpers/records-ui';
@@ -234,6 +236,9 @@ it('settings: edit a code list (add, rename, reorder, remove) and status options
   await userEvent.clear(within(codeItem(2)).getByLabelText('含义'));
   await userEvent.type(within(codeItem(2)).getByLabelText('含义'), '吃的');
   await userEvent.click(within(codeItem(3)).getByRole('button', { name: '上移这个代号' }));
+  // The focus moves with the item.
+  expect(within(codeItem(2)).getByLabelText('代号')).toHaveValue('3');
+  expect(within(codeItem(2)).getByRole('button', { name: '上移这个代号' })).toHaveFocus();
   await userEvent.click(within(codeItem(1)).getByRole('button', { name: '删除这个代号' }));
 
   // A repeated code is refused with a message, and nothing is written.
@@ -338,6 +343,27 @@ it('a new table opens its settings at once; its empty state has a 设置 link; c
   // Leaving and coming back does not open the settings again.
   await userEvent.click(screen.getByRole('button', { name: '返回记录表列表' }));
   await userEvent.click(await screen.findByRole('button', { name: /读书/ }));
+  await screen.findByRole('heading', { name: '读书' });
+  expect(screen.queryByRole('dialog', { name: '表的设置' })).toBeNull();
+});
+
+it('a new table shows its settings only the first time it opens, also when it is opened again without going back first (a search hit)', async () => {
+  let seq = 0;
+  let reopen: RecordsTabProps['onOpen'] = () => {};
+  function Harness() {
+    const [open, setOpen] = useState<RecordsTabProps['open']>(null);
+    const onOpen: RecordsTabProps['onOpen'] = (o) => setOpen(o ? { ...o, seq: ++seq } : null);
+    reopen = onOpen;
+    return <RecordsTab services={s} open={open} onOpen={onOpen} />;
+  }
+  render(<Harness />);
+  await userEvent.type(screen.getByLabelText('新记录表的名字'), '读书');
+  await userEvent.click(screen.getByRole('button', { name: '新建记录表' }));
+  const dialog = await screen.findByRole('dialog', { name: '表的设置' });
+  await userEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+  const [t] = await s.repo.list('record_tables');
+  // Opened again straight from elsewhere (a new seq remounts the page).
+  act(() => reopen({ tableId: t.id, rowId: null }));
   await screen.findByRole('heading', { name: '读书' });
   expect(screen.queryByRole('dialog', { name: '表的设置' })).toBeNull();
 });
