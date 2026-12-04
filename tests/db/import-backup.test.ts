@@ -382,3 +382,60 @@ describe('import_backup: a taken journal day (stage 5, plan decision 12)', () =>
     expect(await impRaw(B, { tables: { journal: [jr(randomUUID())] } })).toEqual({ added: 1, restored: 0, skipped: {} });
   });
 });
+
+describe('import_backup: record tables and rows (stage 7, decision 11)', () => {
+  const tbl = (id: string, over: Row = {}): Row => ({ id, name: '开销', columns: [], deleted_at: null, ...over });
+  const rec = (id: string, tableId: string, over: Row = {}): Row => ({ id, table_id: tableId, cells: { a: 1 }, deleted_at: null, ...over });
+  const recRow = (id: string) => rowOfRaw(t, id, 'record_rows');
+  const recCount = async (): Promise<number> => {
+    await t.asRole('postgres');
+    return Number((await t.pg.query<{ n: number }>('select (select count(*) from record_tables) + (select count(*) from record_rows) as n')).rows[0].n);
+  };
+
+  it('record tables import before their rows; a row whose table is neither in the file nor in the cloud rejects the whole file', async () => {
+    const t1 = randomUUID(); const t2 = randomUUID(); const r1 = randomUUID(); const r2 = randomUUID();
+    // Rows listed first: the fixed order still writes the tables first.
+    expect(await impRaw(A, { tables: { record_rows: [rec(r1, t1)], record_tables: [tbl(t1)], todos: [row({ id: id1 })] } }))
+      .toEqual({ added: 3, restored: 0, skipped: {} });
+    expect(await recRow(r1)).toMatchObject({ table_id: t1, cells: { a: 1 }, user_id: A });
+    // A row whose table is only in the cloud (not in the file) is accepted.
+    expect(await impRaw(A, { tables: { record_rows: [rec(r2, t1)] } })).toEqual({ added: 1, restored: 0, skipped: {} });
+    // A row whose table is nowhere: invalid_reference, and nothing of the file is written.
+    const before = await recCount();
+    await expect(impRaw(A, { tables: {
+      record_tables: [tbl(t2)], record_rows: [rec(randomUUID(), t2), rec(randomUUID(), randomUUID())], todos: [row({ id: id2 })],
+    } })).rejects.toThrow(/invalid_reference/);
+    expect(await recCount()).toBe(before);
+    expect(await count(A)).toBe(1);
+  });
+
+  it("another user's table does not count as being in the cloud; a row without a table_id is refused", async () => {
+    const tB = randomUUID();
+    expect(await impRaw(B, { tables: { record_tables: [tbl(tB)] } })).toMatchObject({ added: 1 });
+    await expect(impRaw(A, { tables: { record_rows: [rec(randomUUID(), tB)] } })).rejects.toThrow(/invalid_reference/);
+    await expect(impRaw(A, { tables: { record_rows: [{ id: randomUUID(), cells: {} }] } })).rejects.toThrow(/invalid_reference/);
+  });
+
+  it('a row of a purged table is skipped as purged_parent, unless the import restores the table', async () => {
+    const t1 = randomUUID(); const r1 = randomUUID(); const r2 = randomUUID();
+    await impRaw(A, { tables: { record_tables: [tbl(t1)], record_rows: [rec(r1, t1)] } });
+    await t.asRole('postgres');
+    await t.pg.query(`update record_tables set deleted_at = now() - interval '31 days' where id = $1`, [t1]);
+    await purgeAsCron();
+    expect((await recRow(r1)).purged_at).not.toBeNull();
+    // The table is a tombstone and not restored: its rows (new or old) stay out.
+    expect(await impRaw(A, { tables: { record_rows: [rec(r1, t1), rec(r2, t1)] } }, true))
+      .toEqual({ added: 0, restored: 0, skipped: { purged_parent: 2 } });
+    // Restoring the table with the file brings its rows back.
+    expect(await impRaw(A, { tables: { record_tables: [tbl(t1)], record_rows: [rec(r1, t1, { cells: { b: 2 } }), rec(r2, t1)] } }, true))
+      .toEqual({ added: 1, restored: 2, skipped: {} });
+    expect(await recRow(r1)).toMatchObject({ table_id: t1, cells: { b: 2 }, purged_at: null });
+  });
+
+  it('an invalid record row rolls the whole import back', async () => {
+    const t1 = randomUUID();
+    await expect(impRaw(A, { tables: { record_tables: [tbl(t1)], record_rows: [rec(randomUUID(), t1, { cells: { a: null } })] } }))
+      .rejects.toThrow(/check constraint/);
+    expect(await recCount()).toBe(0);
+  });
+});

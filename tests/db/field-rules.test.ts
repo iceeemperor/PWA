@@ -8,6 +8,9 @@ import { validateTodoFields } from '../../src/data/validate-fields';
 import { validateJournalFields } from '../../src/data/validate-journal-fields';
 import { validateNoteFields } from '../../src/data/validate-note-fields';
 import { validateOverrideFields } from '../../src/data/validate-override-fields';
+import { validateRecordRowFields, validateRecordTableFields } from '../../src/data/validate-record-fields';
+import { editedValue } from '../../src/domain/tables';
+import { goodRecordRow, goodRecordTable, RECORD_ROW_CASES, RECORD_TABLE_CASES } from '../helpers/record-cases';
 import { createTestDb, TEST_USER_A as A, type TestDb } from './harness';
 
 type Row = Record<string, unknown>;
@@ -752,6 +755,114 @@ describe('journal field rules agree: validateJournalFields, backup validator, pu
     await expect(t.pg.query(`insert into journal (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
     await expect(t.pg.query(`insert into journal (id, user_id) values ($1, $2)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
     await expect(t.pg.query(`insert into journal (id, user_id, date, encrypted) values ($1, $2, '2026-11-30', true)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+  });
+});
+
+// Record tables and rows (stage 7): the shared cases of tests/helpers/record-cases.ts, whole records. Each goes through
+// the client validator, the backup validator, push_change (insert of a new id, and update of a live record) and a raw
+// insert (the table CHECKs). RECORD_ROW_CLIENT_ONLY_CASES (NaN, Infinity) are not sent: JSON cannot carry them.
+type RecordTableName = 'record_tables' | 'record_rows';
+const RECORD_COLS: Record<RecordTableName, string[]> = {
+  record_tables: ['name', 'columns', 'chart'],
+  record_rows: ['table_id', 'cells', 'cell_colors', 'row_color'],
+};
+const recordGood = (table: RecordTableName): Row => (table === 'record_tables' ? goodRecordTable() : goodRecordRow());
+function recordClientAccepts(table: RecordTableName, fields: Row): boolean {
+  try {
+    if (table === 'record_tables') validateRecordTableFields(fields as never);
+    else validateRecordRowFields(fields as never);
+    return true;
+  } catch {
+    return false;
+  }
+}
+const recordBackupAccepts = (table: RecordTableName, fields: Row): boolean =>
+  validateBackup({ format: 'productivity-app-export', version: 1, exported_at: '2026-11-05T12:00:00.000Z', tables: {
+    [table]: [{ id: randomUUID(), created_at: '2026-11-05T10:00:00.000Z', updated_at: '2026-11-05T10:00:00.000Z', deleted_at: null, ...fields }],
+  } }).ok;
+async function recordPush(table: RecordTableName, op: Row): Promise<Row> {
+  return (await t.pg.query<{ r: Row }>('select push_change($1, $2::jsonb) as r', [table, JSON.stringify(op)])).rows[0].r;
+}
+async function recordPushAccepts(table: RecordTableName, fields: Row): Promise<boolean> {
+  await t.asUser(A);
+  try {
+    return (await recordPush(table, { op_id: randomUUID(), id: randomUUID(), kind: 'insert', base_rev: null, fields })).status === 'applied';
+  } catch {
+    return false;
+  }
+}
+/**
+ * The record as an update of a live good record. For a row, cells and cell_colors merge by key (decision 2), so what
+ * the update must give is the client's merge of the same edit onto the same record: a null cell clears that key and
+ * the edit is fine. Returns whether it applied and the content stored after it.
+ */
+async function recordUpdate(table: RecordTableName, fields: Row): Promise<{ applied: boolean; stored: Row | null }> {
+  await t.asUser(A);
+  const id = randomUUID();
+  const first = await recordPush(table, { op_id: randomUUID(), id, kind: 'insert', base_rev: null, fields: recordGood(table) });
+  expect(first.status).toBe('applied');
+  try {
+    const r = await recordPush(table, { op_id: randomUUID(), id, kind: 'update', base_rev: first.rev, fields });
+    return { applied: r.status === 'applied', stored: r.record ? Object.fromEntries(RECORD_COLS[table].map((c) => [c, (r.record as Row)[c]])) : null };
+  } catch {
+    return { applied: false, stored: null };
+  }
+}
+/** The client's whole record after this edit (Repo.update's merge), and whether the client accepts it. */
+function recordClientUpdate(table: RecordTableName, fields: Row): { ok: boolean; merged: Row } {
+  const base = recordGood(table);
+  const merged = { ...base };
+  for (const [k, v] of Object.entries(fields)) merged[k] = editedValue(table, k, base[k], v);
+  return { ok: recordClientAccepts(table, merged), merged };
+}
+async function recordRawAccepts(table: RecordTableName, fields: Row): Promise<boolean> {
+  await t.asRole('postgres');
+  const cols = RECORD_COLS[table];
+  try {
+    await t.pg.query(
+      `insert into ${table} (id, user_id, ${cols.join(', ')}) select $1, $2, ${cols.map((c) => `r.${c}`).join(', ')}
+         from jsonb_populate_record(null::${table}, $3::jsonb) r`,
+      [randomUUID(), A, JSON.stringify(fields)]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.each([
+  ['record_tables', RECORD_TABLE_CASES],
+  ['record_rows', RECORD_ROW_CASES],
+] as const)('%s field rules agree: the client validator, backup validator, push_change and the table CHECKs (stage 7)', (table, cases) => {
+  it.each(cases.map((c) => [`${c[0]} → ${c[2] ? 'ok' : 'refused'}`, c] as const))('%s', async (_n, [, fields, ok]) => {
+    expect(recordClientAccepts(table, fields), 'client validator').toBe(ok);
+    expect(recordBackupAccepts(table, fields), 'validateBackup').toBe(ok);
+    expect(await recordPushAccepts(table, fields), 'push_change insert').toBe(ok);
+    expect(await recordRawAccepts(table, fields), 'table CHECKs').toBe(ok);
+    const client = recordClientUpdate(table, fields);
+    const update = await recordUpdate(table, fields);
+    expect(update.applied, 'push_change update').toBe(client.ok);
+    if (client.ok) expect(update.stored, 'stored after the update').toEqual(client.merged);
+  });
+});
+
+describe('record field rules: odd shapes', () => {
+  it('a null cell is refused on a new row but clears the key in an update (decision 2)', () => {
+    expect(RECORD_ROW_CASES.find((c) => c[0].startsWith('a null cell ('))?.[2]).toBe(false);
+    expect(recordClientUpdate('record_rows', goodRecordRow({ cells: { a: null } })).ok).toBe(true);
+  });
+  it('a tombstone with default content passes every record CHECK; a live record with a bad value does not', async () => {
+    await t.asRole('postgres');
+    await expect(t.pg.query(`insert into record_tables (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
+    await expect(t.pg.query(`insert into record_tables (id, user_id) values ($1, $2)`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+    await expect(t.pg.query(`insert into record_tables (id, user_id, name, columns) values ($1, $2, 't', '{}')`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+    await expect(t.pg.query(`insert into record_rows (id, user_id, purged_at) values ($1, $2, now())`, [randomUUID(), A])).resolves.toBeDefined();
+    await expect(t.pg.query(`insert into record_rows (id, user_id, row_color) values ($1, $2, 'pink')`, [randomUUID(), A])).rejects.toThrow(/check constraint/);
+  });
+  it('a wrong JSON type is refused by push_change: a numeric name or table_id, a list row_color, cells as text', async () => {
+    expect(await recordPushAccepts('record_tables', goodRecordTable({ name: 5 }))).toBe(false);
+    expect(await recordPushAccepts('record_rows', goodRecordRow({ row_color: ['red'] }))).toBe(false);
+    expect(await recordPushAccepts('record_rows', goodRecordRow({ cells: '{}' }))).toBe(false);
+    expect(await recordPushAccepts('record_rows', goodRecordRow({ table_id: 7 }))).toBe(false);
   });
 });
 
