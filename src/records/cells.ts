@@ -93,16 +93,30 @@ export function cellView(col: RecordColumn, row: RecordRowFields): CellView {
   }
 }
 
-/** The visible non-empty cells joined with " · "; a date shows as 3月5日. */
-export function rowSummary(t: RecordTableFields, row: RecordRowFields): string {
-  const parts: string[] = [];
+export interface RowPart {
+  col: RecordColumn;
+  view: CellView;
+  /** The text to show: the view's text, with a date as 3月5日. */
+  text: string;
+}
+
+/** The visible non-empty cells of a row, in column order: what a card and the row summary show. */
+export function rowParts(t: RecordTableFields, row: RecordRowFields): RowPart[] {
+  const parts: RowPart[] = [];
   for (const col of visibleColumns(t)) {
     const view = cellView(col, row);
     if (view.text === '') continue;
     const v = row.cells[col.id];
-    parts.push(col.type === 'date' && !view.raw && typeof v === 'string' ? monthDay(v) : view.text);
+    parts.push({ col, view, text: col.type === 'date' && !view.raw && typeof v === 'string' ? monthDay(v) : view.text });
   }
-  return parts.join(' · ');
+  return parts;
+}
+
+/** The visible non-empty cells joined with " · "; a date shows as 3月5日. */
+export function rowSummary(t: RecordTableFields, row: RecordRowFields): string {
+  return rowParts(t, row)
+    .map((p) => p.text)
+    .join(' · ');
 }
 
 /** The sort date column: the first visible date column. */

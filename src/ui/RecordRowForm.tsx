@@ -203,7 +203,7 @@ export function RecordRowForm({ table, row, repo, onClose }: RecordRowFormProps)
             {label}
             <input id={id} type="text" maxLength={MAX_TEXT} value={text} onChange={(e) => set(col, e.target.value)} />
             {legend.length > 0 && (
-              <div className="record-choices">
+              <div className="record-choices" role="group" aria-label={`${col.name}的代号`}>
                 {legend.map((l) => (
                   <button key={l.code} type="button" className="record-choice" aria-pressed={code === l.code} onClick={() => set(col, l.code)}>
                     {l.label === '' ? l.code : `${l.code} ${l.label}`}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RecordColumn, RecordRowRecord, RecordTableFields } from '../../src/domain/types';
-import { cellView, formatNumber, latestRecordDate, roundTotal, rowSummary, sortRows, visibleColumns } from '../../src/records/cells';
+import { cellView, formatNumber, latestRecordDate, roundTotal, rowParts, rowSummary, sortRows, visibleColumns } from '../../src/records/cells';
 
 const col = (o: Partial<RecordColumn> & Pick<RecordColumn, 'id' | 'type'>): RecordColumn => ({ name: o.id, hidden: false, ...o });
 const DATE = col({ id: 'd', type: 'date' });
@@ -55,6 +55,15 @@ describe('rowSummary', () => {
   it('rowSummary joins the visible non-empty cells with " · "', () => {
     const t = table([DATE, CODE, NUM, col({ id: 'x', type: 'text', hidden: true }), STATUS]);
     expect(rowSummary(t, row({ d: '2026-03-05', c: '1', n: 300, x: 'hidden' }))).toBe('3月5日 · 1 乐高 · $300');
+  });
+  it('rowParts gives each shown cell with its column, view and text', () => {
+    const t = table([DATE, CODE, NUM, STATUS]);
+    const parts = rowParts(t, row({ d: '2026-03-05', n: '12元', s: 'o1' }));
+    expect(parts.map((p) => [p.col.id, p.text, p.view.raw, p.view.color])).toEqual([
+      ['d', '3月5日', false, null],
+      ['n', '12元', true, 'gray'],
+      ['s', '完成', false, 'green'],
+    ]);
   });
 });
 

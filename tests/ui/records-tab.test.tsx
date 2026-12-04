@@ -166,7 +166,7 @@ it('cards and grid survive a column changed to another type, a hidden column, an
   expect(card2.className).toBe('record-card');
   expect(within(card2).getByText('3月5日').className).toBe('');
 
-  setWide(true);
+  act(() => setWide(true));
   await userEvent.click(screen.getByRole('button', { name: '返回记录表列表' }));
   await userEvent.click(await screen.findByRole('button', { name: /购物/ }));
   const grid = await screen.findByRole('table');
@@ -177,7 +177,7 @@ it('cards and grid survive a column changed to another type, a hidden column, an
     return r;
   });
   expect(dataRow.className).toBe('');
-  expect(within(dataRow).getByRole('button', { name: '日期' }).closest('td')?.className).toBe('');
+  expect(within(dataRow).getByRole('button', { name: /^日期/ }).closest('td')?.className).toBe('');
   expect(within(dataRow).getByText('300')).toHaveClass('rec-raw');
   expect(within(dataRow).getByText('未知状态')).toBeInTheDocument();
   expect(within(dataRow).getByText('7')).toHaveClass('rec-raw');

@@ -29,22 +29,31 @@ export async function makeTable(s: Services, o: { name?: string; columns?: Recor
   });
 }
 
-/** The page decides between cards and the grid with matchMedia('(min-width: 768px)'); jsdom has none. */
+const media = { wide: false, listeners: new Set<() => void>() };
+
+/**
+ * The page decides between cards and the grid with matchMedia('(min-width: 768px)'); jsdom has none. Calling this
+ * again while a page is shown tells its listeners, like a window resized or a phone turned (wrap it in act()).
+ */
 export function setWide(wide: boolean) {
+  media.wide = wide;
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     writable: true,
     value: vi.fn((query: string) => ({
-      matches: wide && query === '(min-width: 768px)',
+      get matches() {
+        return media.wide && query === '(min-width: 768px)';
+      },
       media: query,
       onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
+      addEventListener: (_: string, fn: () => void) => media.listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => media.listeners.delete(fn),
+      addListener: (fn: () => void) => media.listeners.add(fn),
+      removeListener: (fn: () => void) => media.listeners.delete(fn),
       dispatchEvent: () => false,
     })),
   });
+  for (const fn of [...media.listeners]) fn();
 }
 
 export async function queuedOps(s: Services): Promise<QueuedOp[]> {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Services } from '../app/services';
 import type { RecordRowRecord, RecordTableRecord } from '../domain/types';
-import { cellView, formatWithUnit, isDateString, monthDay, sortRows, visibleColumns } from '../records/cells';
+import { formatWithUnit, rowParts, sortRows, visibleColumns } from '../records/cells';
 import { chartColumns, sumOf } from '../records/totals';
 import { knownColor } from './ColorPicker';
 import { RecordGrid } from './RecordGrid';
@@ -80,7 +80,8 @@ export function RecordTablePage({ services, tableId, focusRowId, onBack }: Recor
               </button>
             </>
           )}
-          {!wide && form !== null && (form === 'new' || rows.some((r) => r.id === form)) && (
+          {/* Once open, the form stays when the screen gets wide (a phone turned), so nothing typed is lost. */}
+          {form !== null && (form === 'new' || rows.some((r) => r.id === form)) && (
             <RecordRowForm
               key={form}
               table={table}
@@ -108,7 +109,6 @@ function Sum({ table, rows }: { table: RecordTableRecord; rows: RecordRowRecord[
 
 /** One card per row: the visible non-empty cells joined with 「·」; a coloured value shows as a small tag. */
 function Cards({ table, rows, onOpen }: { table: RecordTableRecord; rows: RecordRowRecord[]; onOpen: (id: string) => void }) {
-  const columns = visibleColumns(table);
   const sorted = sortRows(table, rows);
   return (
     <>
@@ -117,11 +117,7 @@ function Cards({ table, rows, onOpen }: { table: RecordTableRecord; rows: Record
         {sorted.map((row) => {
           const color = knownColor(row.row_color);
           const parts: ReactNode[] = [];
-          for (const col of columns) {
-            const view = cellView(col, row);
-            if (view.text === '') continue;
-            const v = row.cells[col.id];
-            const text = col.type === 'date' && !view.raw && isDateString(v) ? monthDay(v) : view.text;
+          for (const { col, view, text } of rowParts(table, row)) {
             if (parts.length > 0) parts.push(' · ');
             parts.push(
               view.color || view.raw ? (

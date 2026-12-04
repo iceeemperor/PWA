@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { Repo } from '../data/repo';
 import { deviceToday } from '../domain/time';
 import type { CellValue, RecordColumn, RecordRowRecord, RecordTableRecord } from '../domain/types';
@@ -16,10 +16,14 @@ export interface RecordGridProps {
   focusRowId: string | null;
 }
 
+/** One opening of a cell editor. `start` is the editor's text when it opened: only a different text is written. */
 interface Editing {
+  id: number;
   rowId: string;
   colId: string;
-  draft: string;
+  start: string;
+  /** The stored value does not fit the column: edit it as plain text, so a date field does not blank it. */
+  asText: boolean;
 }
 
 interface Menu {
@@ -29,70 +33,66 @@ interface Menu {
   paint: 'cell' | 'row' | null;
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
 /**
- * The wide-screen table. A cell edits in place and saves just that cell on Enter or when the field is left; Escape
- * cancels. 「+ 新的一行」 adds a row (date columns set to today) that stays on top while the page is open.
+ * The wide-screen table. A cell edits in place and saves just that cell on Enter or when the field is left (also when
+ * the page goes away mid-edit), and only when its text differs from what the editor opened with: a value another
+ * device wrote meanwhile, or an odd value that does not fit the column, is never written back by a click and a blur.
+ * Escape cancels. Saves run one after another. 「+ 新的一行」 adds a row (date columns set to today) that stays on
+ * top while the page is open.
  */
 export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
-  const columns = visibleColumns(table);
+  const columns = useMemo(() => visibleColumns(table), [table]);
   const { error, setError, attempt } = useWriteAttempt();
   const [editing, setEditing] = useState<Editing | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   // Rows added here, newest first: shown above the sorted rest.
   const [added, setAdded] = useState<string[]>([]);
-  const saving = useRef(false);
-  // The cell being edited as of now: a blur that comes after Enter or Escape closed the cell must not save again.
-  const editingRef = useRef<Editing | null>(editing);
-  editingRef.current = editing;
+  const sessions = useRef(0);
+  // Editor openings already saved or cancelled, and those whose save is under way: a later blur or unmount of the
+  // same opening writes nothing.
+  const finished = useRef(new Set<number>());
+  const saving = useRef(new Set<number>());
+  // Writes run in order, so a cell saved while another one is still being written is not dropped.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const scrollTo = useRef(focusRowId);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLElement | null>(null);
 
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  const top = added.map((id) => byId.get(id)).filter((r): r is RecordRowRecord => r !== undefined);
-  const ordered = [...top, ...sortRows(table, rows.filter((r) => !added.includes(r.id)))];
+  const byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const ordered = useMemo(() => {
+    const top = added.map((id) => byId.get(id)).filter((r): r is RecordRowRecord => r !== undefined);
+    return [...top, ...sortRows(table, rows.filter((r) => !added.includes(r.id)))];
+  }, [table, rows, added, byId]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setMenu(null);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [menu]);
+  const write = (fn: () => Promise<unknown>): Promise<boolean> => {
+    const run = queue.current.then(() => attempt(fn));
+    queue.current = run;
+    return run;
+  };
 
   async function addRow() {
     const today = deviceToday();
     const cells: Record<string, CellValue> = {};
     for (const c of columns) if (c.type === 'date') cells[c.id] = today;
     let id: string | null = null;
-    const ok = await attempt(async () => {
+    const ok = await write(async () => {
       id = (await repo.create('record_rows', { table_id: table.id, cells })).id;
     });
     if (ok && id) setAdded((prev) => [id!, ...prev]);
   }
 
-  /** Writes one cell when its value changed. Resolves to whether the cell may close. */
-  async function saveCell(row: RecordRowRecord, col: RecordColumn, value: CellValue | null): Promise<boolean> {
-    if (same(row.cells[col.id], value)) {
-      setError(null);
-      return true;
+  const closeSession = (id: number) => setEditing((cur) => (cur?.id === id ? null : cur));
+
+  function commit(e: Editing, draft: string) {
+    if (finished.current.has(e.id) || saving.current.has(e.id)) return;
+    if (draft === e.start) {
+      closeSession(e.id);
+      return;
     }
-    return attempt(() => repo.update('record_rows', row.id, { cells: { [col.id]: value } }));
-  }
-
-  function close() {
-    editingRef.current = null;
-    setEditing(null);
-  }
-
-  async function commit(draft: string, e: Editing) {
-    const cur = editingRef.current;
-    if (saving.current || !cur || cur.rowId !== e.rowId || cur.colId !== e.colId) return;
-    const row = byId.get(e.rowId);
-    const col = columns.find((c) => c.id === e.colId);
-    if (!row || !col) {
-      close();
+    const col = table.columns.find((c) => c.id === e.colId);
+    if (!col) {
+      finished.current.add(e.id);
+      closeSession(e.id);
       return;
     }
     const r = valueOf(col, draft);
@@ -100,87 +100,89 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
       setError(r.error);
       return;
     }
-    saving.current = true;
-    const ok = await saveCell(row, col, r.value);
-    saving.current = false;
-    const now = editingRef.current;
-    if (ok && now && now.rowId === e.rowId && now.colId === e.colId) close();
+    saving.current.add(e.id);
+    void write(() => repo.update('record_rows', e.rowId, { cells: { [e.colId]: r.value } })).then((ok) => {
+      saving.current.delete(e.id);
+      if (!ok) return;
+      finished.current.add(e.id);
+      closeSession(e.id);
+    });
   }
 
-  function onEditorKey(ev: KeyboardEvent<HTMLInputElement | HTMLSelectElement>, e: Editing) {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      void commit(ev.currentTarget.value, { ...e, draft: ev.currentTarget.value });
-    } else if (ev.key === 'Escape') {
-      ev.preventDefault();
-      setError(null);
-      close();
-    }
+  function cancel(e: Editing) {
+    finished.current.add(e.id);
+    setError(null);
+    closeSession(e.id);
   }
 
   function startEdit(row: RecordRowRecord, col: RecordColumn) {
     setError(null);
     const d = draftOf(col, row.cells[col.id]);
-    setEditing({ rowId: row.id, colId: col.id, draft: typeof d === 'string' ? d : '' });
+    setEditing({
+      id: ++sessions.current,
+      rowId: row.id,
+      colId: col.id,
+      start: typeof d === 'string' ? d : '',
+      asText: cellView(col, row).raw,
+    });
   }
 
-  function editor(col: RecordColumn, e: Editing) {
-    const change = (draft: string) => setEditing({ ...e, draft });
-    if (col.type === 'status') {
-      const known = (col.options ?? []).some((o) => o.id === e.draft);
-      return (
-        <select
-          aria-label={col.name}
-          autoFocus
-          value={e.draft}
-          onChange={(ev) => void commit(ev.target.value, { ...e, draft: ev.target.value })}
-          onKeyDown={(ev) => onEditorKey(ev, e)}
-          onBlur={close}
-        >
-          <option value="">（空）</option>
-          {!known && e.draft !== '' && (
-            <option value={e.draft} disabled>
-              未知状态
-            </option>
-          )}
-          {(col.options ?? []).map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      );
+  function openMenu(m: Menu, trigger: HTMLElement | null) {
+    menuTrigger.current = trigger;
+    setMenu(m);
+  }
+
+  function closeMenu() {
+    const trigger = menuTrigger.current;
+    setMenu(null);
+    if (trigger?.isConnected) trigger.focus();
+  }
+  const closeMenuRef = useRef(closeMenu);
+  closeMenuRef.current = closeMenu;
+
+  const menuKey = menu ? `${menu.rowId}|${menu.colId}|${menu.paint}` : null;
+  useEffect(() => {
+    if (menuKey === null) return;
+    menuRef.current?.querySelector<HTMLElement>('button')?.focus();
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenuRef.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [menuKey]);
+
+  /** Tab stays inside the menu. */
+  function onMenuKey(ev: KeyboardEvent<HTMLDivElement>) {
+    if (ev.key !== 'Tab') return;
+    const buttons = [...ev.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])')];
+    if (buttons.length === 0) return;
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
     }
-    return (
-      <input
-        aria-label={col.name}
-        autoFocus
-        type={col.type === 'date' ? 'date' : 'text'}
-        inputMode={col.type === 'number' ? 'decimal' : undefined}
-        maxLength={MAX_TEXT}
-        value={e.draft}
-        onChange={(ev) => change(ev.target.value)}
-        onKeyDown={(ev) => onEditorKey(ev, e)}
-        onBlur={(ev) => void commit(ev.currentTarget.value, { ...e, draft: ev.currentTarget.value })}
-      />
-    );
   }
 
   function cell(row: RecordRowRecord, col: RecordColumn) {
     const view = cellView(col, row);
     const manual = knownColor(row.cell_colors[col.id]);
     const isEditing = editing?.rowId === row.id && editing.colId === col.id;
-    const openMenu = (ev: MouseEvent) => {
+    const onContextMenu = (ev: MouseEvent<HTMLTableCellElement>) => {
       ev.preventDefault();
-      setMenu({ rowId: row.id, colId: col.id, paint: null });
+      openMenu({ rowId: row.id, colId: col.id, paint: null }, ev.currentTarget.querySelector('button, input, select') ?? ev.currentTarget);
     };
     // A manual colour fills the cell; an automatic one (a status, a grey odd value) colours the value's tag.
     const tagColor = manual ? null : view.color;
-    const content = view.text === '' ? null : tagColor || view.raw ? (
-      <span className={`rec-tag rec-${tagColor ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>{view.text}</span>
-    ) : (
-      view.text
-    );
+    const content =
+      view.text === '' ? null : tagColor || view.raw ? (
+        <span className={`rec-tag rec-${tagColor ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>{view.text}</span>
+      ) : (
+        view.text
+      );
     let body;
     if (col.type === 'check') {
       body = (
@@ -189,21 +191,29 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
             type="checkbox"
             aria-label={col.name}
             checked={row.cells[col.id] === true}
-            onChange={(ev) => void saveCell(row, col, ev.target.checked)}
+            onChange={(ev) => {
+              const checked = ev.target.checked;
+              void write(() => repo.update('record_rows', row.id, { cells: { [col.id]: checked } }));
+            }}
           />
           {view.raw && content}
         </>
       );
     } else if (isEditing) {
-      body = editor(col, editing);
+      body = <CellEditor key={editing.id} col={col} session={editing} onCommit={commit} onCancel={cancel} />;
     } else {
       body = (
         <>
-          <button type="button" className="record-cell" aria-label={col.name} onClick={() => startEdit(row, col)}>
+          <button
+            type="button"
+            className="record-cell"
+            aria-label={view.text === '' ? `${col.name}（空）` : `${col.name} ${view.text}`}
+            onClick={() => startEdit(row, col)}
+          >
             {content}
           </button>
           {view.missingCode !== undefined && canAddCode(col, view.missingCode) && (
-            <button type="button" className="link record-add-code" onClick={() => void attempt(() => addCode(repo, table, col.id, view.missingCode!))}>
+            <button type="button" className="link record-add-code" onClick={() => void write(() => addCode(repo, table, col.id, view.missingCode!))}>
               添加到代号表
             </button>
           )}
@@ -211,14 +221,13 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
       );
     }
     return (
-      <td key={col.id} className={manual ? `rec-${manual}` : undefined} onContextMenu={openMenu}>
+      <td key={col.id} className={manual ? `rec-${manual}` : undefined} onContextMenu={onContextMenu}>
         {body}
       </td>
     );
   }
 
   const menuRow = menu ? byId.get(menu.rowId) : undefined;
-  const closeMenu = () => setMenu(null);
 
   return (
     <div className="record-grid-wrap">
@@ -255,7 +264,12 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
                 >
                   {columns.map((c) => cell(row, c))}
                   <td className="record-grid-actions">
-                    <button type="button" aria-label="这一行的操作" onClick={() => setMenu({ rowId: row.id, colId: null, paint: null })}>
+                    <button
+                      type="button"
+                      aria-label="这一行的操作"
+                      aria-haspopup="dialog"
+                      onClick={(ev) => openMenu({ rowId: row.id, colId: null, paint: null }, ev.currentTarget)}
+                    >
                       ⋯
                     </button>
                   </td>
@@ -267,7 +281,15 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
       </div>
       {menu && menuRow && (
         <div className="modal-backdrop" onClick={closeMenu}>
-          <div className="record-menu" role="dialog" aria-label="行操作" onClick={(e) => e.stopPropagation()}>
+          <div
+            ref={menuRef}
+            className="record-menu"
+            role="dialog"
+            aria-modal="true"
+            aria-label="行操作"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={onMenuKey}
+          >
             {menu.paint === null ? (
               <>
                 {menu.colId !== null && (
@@ -283,7 +305,7 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
                   className="danger"
                   onClick={() => {
                     closeMenu();
-                    void attempt(() => repo.remove('record_rows', menuRow.id));
+                    void write(() => repo.remove('record_rows', menuRow.id));
                   }}
                 >
                   删除这一行
@@ -295,9 +317,10 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
                 value={menu.paint === 'cell' && menu.colId ? knownColor(menuRow.cell_colors[menu.colId]) : knownColor(menuRow.row_color)}
                 onPick={(c) => {
                   const colId = menu.colId;
+                  const paint = menu.paint;
                   closeMenu();
-                  void attempt(() =>
-                    menu.paint === 'cell' && colId
+                  void write(() =>
+                    paint === 'cell' && colId
                       ? repo.update('record_rows', menuRow.id, { cell_colors: { [colId]: c } })
                       : repo.update('record_rows', menuRow.id, { row_color: c }),
                   );
@@ -311,5 +334,91 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
         </div>
       )}
     </div>
+  );
+}
+
+interface CellEditorProps {
+  col: RecordColumn;
+  session: Editing;
+  onCommit: (e: Editing, draft: string) => void;
+  onCancel: (e: Editing) => void;
+}
+
+/**
+ * The field of the cell being edited. It keeps its own text, so typing re-renders only this field. When it goes away
+ * with a changed text and no Enter or blur (the page closed), that text is still saved.
+ */
+function CellEditor({ col, session, onCommit, onCancel }: CellEditorProps) {
+  const [draft, setDraft] = useState(session.start);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  // A status picked with the keyboard (arrow keys change a closed select on Windows) waits for Enter or a blur.
+  const keyed = useRef(false);
+
+  useEffect(
+    () => () => {
+      // Only a changed text: an unchanged one has nothing to save (and StrictMode's trial unmount must not close it).
+      if (draftRef.current !== session.start) commitRef.current(session, draftRef.current);
+    },
+    [session],
+  );
+
+  const onKey = (ev: KeyboardEvent<HTMLInputElement | HTMLSelectElement>) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      onCommit(session, ev.currentTarget.value);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      onCancel(session);
+    } else {
+      keyed.current = true;
+    }
+  };
+
+  if (col.type === 'status') {
+    const known = (col.options ?? []).some((o) => o.id === draft);
+    return (
+      <select
+        aria-label={col.name}
+        autoFocus
+        value={draft}
+        onPointerDown={() => (keyed.current = false)}
+        onMouseDown={() => (keyed.current = false)}
+        onChange={(ev) => {
+          const v = ev.target.value;
+          setDraft(v);
+          if (!keyed.current) onCommit(session, v);
+        }}
+        onKeyDown={onKey}
+        onBlur={() => onCommit(session, draftRef.current)}
+      >
+        <option value="">（空）</option>
+        {!known && draft !== '' && (
+          <option value={draft} disabled>
+            未知状态
+          </option>
+        )}
+        {(col.options ?? []).map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  return (
+    <input
+      aria-label={col.name}
+      autoFocus
+      type={col.type === 'date' && !session.asText ? 'date' : 'text'}
+      inputMode={col.type === 'number' ? 'decimal' : undefined}
+      maxLength={MAX_TEXT}
+      value={draft}
+      onChange={(ev) => setDraft(ev.target.value)}
+      onKeyDown={onKey}
+      onBlur={() => onCommit(session, draftRef.current)}
+    />
   );
 }

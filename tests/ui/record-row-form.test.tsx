@@ -209,3 +209,24 @@ it("a cell changed by a sync while the form was open is not overwritten by the f
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect((await s.repo.get('record_rows', row.id))?.cells).toEqual({ [C_AMOUNT]: 999, [C_NOTE]: '乙' });
 });
+
+it('an open form survives the phone being turned to a wide layout', async () => {
+  const t = await makeTable(s);
+  await openTable();
+  await userEvent.click(screen.getByRole('button', { name: '添加一行' }));
+  await userEvent.type(within(form()).getByLabelText('备注'), '转屏前写的');
+  act(() => setWide(true));
+  expect(screen.getByRole('table')).toBeInTheDocument();
+  expect(within(form()).getByLabelText('备注')).toHaveValue('转屏前写的');
+  await userEvent.click(within(form()).getByRole('button', { name: '保存' }));
+  await waitFor(async () => expect((await rowsOf(s, t.id))[0]?.cells[C_NOTE]).toBe('转屏前写的'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('the code chips are a group named after their column', async () => {
+  await makeTable(s);
+  await openTable();
+  await userEvent.click(screen.getByRole('button', { name: '添加一行' }));
+  const chips = within(form()).getByRole('group', { name: '类型的代号' });
+  expect(within(chips).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 乐高', '2 食物']);
+});

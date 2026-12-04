@@ -1912,8 +1912,9 @@ button.restore {
   border-radius: 6px;
   color: var(--text);
 }
+/* Darker than --muted: at least 4.5:1 on the grey tag as well as on white. */
 .rec-raw {
-  color: var(--muted);
+  color: #4b5563;
 }
 
 .record-table-list,
