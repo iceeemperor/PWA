@@ -43,14 +43,33 @@ it('runs in the fixed device zone', () => {
   expect(deviceTimeZone()).toBe('Asia/Shanghai');
 });
 
-it('has two tabs: 近期 and 目标', async () => {
+it('has three tabs: 近期, 目标 and 记录表', async () => {
   renderPage();
   expect(screen.getByRole('tablist')).toBeInTheDocument();
+  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['近期', '目标', '记录表']);
   expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'false');
   await userEvent.click(screen.getByRole('tab', { name: '目标' }));
   expect(screen.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByPlaceholderText('新目标')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: '记录表' }));
+  expect(screen.getByRole('tab', { name: '记录表' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('button', { name: '新建记录表' })).toBeInTheDocument();
+});
+
+it('the arrow keys move between the three tabs and wrap around', async () => {
+  renderPage();
+  const tab = (name: string) => screen.getByRole('tab', { name });
+  tab('近期').focus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(tab('目标')).toHaveFocus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(tab('记录表')).toHaveAttribute('aria-selected', 'true');
+  expect(tab('记录表')).toHaveFocus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(tab('近期')).toHaveFocus();
+  await userEvent.keyboard('{ArrowLeft}');
+  expect(tab('记录表')).toHaveFocus();
 });
 
 it('adds a todo with title, priority and date from the quick form', async () => {

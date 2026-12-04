@@ -1883,3 +1883,262 @@ button.restore {
     flex: 1 1 240px;
   }
 }
+
+/* Record tables (待办 → 记录表). Eight soft colours, stored by name; dark text on each keeps the contrast above 4.5:1. */
+:root {
+  --rec-green: #dcf2e1;
+  --rec-red: #fbdedd;
+  --rec-blue: #dce8fb;
+  --rec-yellow: #fbf1c7;
+  --rec-orange: #fde4cc;
+  --rec-purple: #ebe1f8;
+  --rec-gray: #e8eaee;
+  --rec-teal: #d4f0ee;
+}
+
+.rec-green { background: var(--rec-green); }
+.rec-red { background: var(--rec-red); }
+.rec-blue { background: var(--rec-blue); }
+.rec-yellow { background: var(--rec-yellow); }
+.rec-orange { background: var(--rec-orange); }
+.rec-purple { background: var(--rec-purple); }
+.rec-gray { background: var(--rec-gray); }
+.rec-teal { background: var(--rec-teal); }
+
+/* A value as a small coloured tag; a value that does not fit its column is grey text. */
+.rec-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--text);
+}
+.rec-raw {
+  color: var(--muted);
+}
+
+.record-table-list,
+.record-cards {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.record-table-item {
+  width: 100%;
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+.record-table-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.record-table-meta {
+  display: flex;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.record-table-add .quick-title {
+  flex: 1 1 0;
+}
+
+.record-table-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.record-table-title {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.record-sum {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+.record-sum strong {
+  font-size: 20px;
+}
+
+.record-card {
+  width: 100%;
+  min-height: 52px;
+  text-align: left;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+/* Room for the fixed 「+」 below the last card. */
+.record-cards {
+  padding-bottom: 72px;
+}
+.record-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom, 0px));
+  z-index: 10;
+  width: 56px;
+  height: 56px;
+  border-radius: 28px;
+  border: none;
+  background: var(--brand);
+  color: #fff;
+  font-size: 28px;
+  line-height: 1;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.record-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.record-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.record-field-check {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+}
+.record-field-check input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+}
+.record-field-label {
+  font-size: 14px;
+  color: var(--muted);
+}
+.record-form input[type='text'],
+.record-form input[type='date'] {
+  width: 100%;
+  min-height: 44px;
+}
+.record-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.record-choice {
+  min-height: 44px;
+  border-radius: 22px;
+}
+.record-choice[aria-pressed='true'] {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+  font-weight: 600;
+}
+.record-missing {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.color-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.color-picker .swatch {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 22px;
+}
+.color-picker .swatch[aria-pressed='true'],
+.color-picker .swatch-clear[aria-pressed='true'] {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.color-picker .swatch-clear {
+  min-height: 44px;
+}
+
+.record-add-row {
+  min-height: 44px;
+  margin-bottom: 8px;
+}
+.record-grid-scroll {
+  overflow-x: auto;
+}
+.record-grid {
+  border-collapse: collapse;
+  background: var(--card);
+  min-width: 100%;
+}
+.record-grid th,
+.record-grid td {
+  border: 1px solid var(--line);
+  padding: 0;
+  text-align: left;
+  vertical-align: middle;
+}
+.record-grid th {
+  padding: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.record-grid tr.focused {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+.record-grid .record-cell {
+  width: 100%;
+  min-width: 80px;
+  min-height: 44px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  padding: 8px;
+}
+.record-grid td > input,
+.record-grid td > select {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 0;
+}
+.record-grid td > input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  margin: 11px;
+}
+.record-grid .record-add-code {
+  font-size: 13px;
+  min-height: 44px;
+}
+.record-grid-actions {
+  width: 1%;
+}
+.record-grid-actions button {
+  border: none;
+  background: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+.record-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 320px;
+  margin-top: 20vh;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 16px;
+}
+.record-menu button {
+  min-height: 44px;
+}

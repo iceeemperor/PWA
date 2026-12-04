@@ -5,6 +5,7 @@ import { setOccurrence } from '../calendar/occurrence-writes';
 import { addDays, deviceTimeZone, isTimeZone, localDateOf } from '../domain/time';
 import type { TodoRecord } from '../domain/types';
 import { GoalCard } from './GoalCard';
+import { RecordsTab } from './RecordsTab';
 import { PRIORITIES, PRIORITY_LABELS, TodoEditor } from './TodoEditor';
 import { useLiveRecords } from './useLiveRecords';
 import { WeatherLine } from './WeatherLine';
@@ -30,12 +31,13 @@ interface Target {
   done: boolean;
 }
 
-type Tab = 'upcoming' | 'goals';
+type Tab = 'upcoming' | 'goals' | 'records';
 type Priority = TodoRecord['priority'];
 
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'upcoming', label: '近期' },
   { tab: 'goals', label: '目标' },
+  { tab: 'records', label: '记录表' },
 ];
 
 /** Local meta key of the sort choice. Kept on this device only, never synced (spec 6.2). */
@@ -63,9 +65,12 @@ function deviceZone(): string {
 export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosPageProps) {
   const { repo } = services;
   const [tab, setTab] = useState<Tab>('upcoming');
-  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ upcoming: null, goals: null });
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ upcoming: null, goals: null, records: null });
   // Kept until the user changes tab: a tab mounted again must not jump to the same item a second time.
   const [target, setTarget] = useState<Target | null>(null);
+  // The record table shown on 记录表 (null: the list of tables). Kept while the user visits the other tabs.
+  const [recordOpen, setRecordOpen] = useState<{ tableId: string; rowId: string | null; seq: number } | null>(null);
+  const recordSeq = useRef(0);
 
   useEffect(() => {
     if (!focus) return;
@@ -91,7 +96,8 @@ export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosP
   function onTabKey(e: KeyboardEvent<HTMLButtonElement>) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    const next: Tab = tab === 'upcoming' ? 'goals' : 'upcoming';
+    const i = TABS.findIndex((t) => t.tab === tab);
+    const next = TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length].tab;
     pickTab(next);
     tabRefs.current[next]?.focus();
   }
@@ -120,10 +126,14 @@ export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosP
         ))}
       </div>
       <div role="tabpanel" id={`todos-panel-${tab}`} aria-labelledby={`todos-tab-${tab}`}>
-        {tab === 'upcoming' ? (
-          <Upcoming services={services} onOpenDay={onOpenDay} weatherFetchFn={weatherFetchFn} target={target} />
-        ) : (
-          <Goals services={services} target={target} />
+        {tab === 'upcoming' && <Upcoming services={services} onOpenDay={onOpenDay} weatherFetchFn={weatherFetchFn} target={target} />}
+        {tab === 'goals' && <Goals services={services} target={target} />}
+        {tab === 'records' && (
+          <RecordsTab
+            services={services}
+            open={recordOpen}
+            onOpen={(o) => setRecordOpen(o ? { ...o, seq: ++recordSeq.current } : null)}
+          />
         )}
       </div>
     </section>
