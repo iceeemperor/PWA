@@ -332,7 +332,7 @@ describe('Settings: edges', () => {
     expect(await screen.findByText(/新增 0 条，找回 0 条，跳过 6 条/)).toBeInTheDocument();
     expect(screen.getByText(/已存在 3 条/)).toBeInTheDocument();
     expect(screen.getByText(/已被永久清除 1 条/)).toBeInTheDocument();
-    expect(screen.getByText(/所属事项已被永久清除 2 条/)).toBeInTheDocument();
+    expect(screen.getByText(/所属的事项或记录表已被永久清除 2 条/)).toBeInTheDocument();
     expect(cloud.importBackup).toHaveBeenCalledWith(expect.anything(), true);
     await waitFor(() => expect(engine.sync).toHaveBeenCalled());
   });

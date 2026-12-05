@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Services } from '../app/services';
 import type { RecordRowRecord, RecordTableRecord } from '../domain/types';
 import { deviceToday } from '../domain/time';
@@ -12,6 +12,7 @@ import { RecordRowForm } from './RecordRowForm';
 import { RecordTableSettings } from './RecordTableSettings';
 import { useWideScreen } from './useWideScreen';
 import { useLiveRecords } from './useLiveRecords';
+import { useShownRows } from './useShownRows';
 
 export interface RecordTablePageProps {
   services: Services;
@@ -103,7 +104,7 @@ export function RecordTablePage({ services, tableId, focusRowId, startInSettings
             <RecordGrid table={table} rows={rows} repo={repo} focusRowId={focusRowId} />
           ) : (
             <>
-              <Cards table={table} rows={rows} onOpen={setForm} />
+              <Cards table={table} rows={rows} focusRowId={focusRowId} onOpen={setForm} />
               <button type="button" className="record-fab" aria-label="添加一行" onClick={() => setForm('new')}>
                 +
               </button>
@@ -127,7 +128,7 @@ export function RecordTablePage({ services, tableId, focusRowId, startInSettings
 }
 
 function Sum({ table, rows }: { table: RecordTableRecord; rows: RecordRowRecord[] }) {
-  const total = sumOf(table, rows);
+  const total = useMemo(() => sumOf(table, rows), [table, rows]);
   const col = chartColumns(table).sum;
   if (total === null || !col) return null;
   return (
@@ -169,37 +170,48 @@ function Bars({ table, rows, format }: { table: RecordTableRecord; rows: RecordR
   );
 }
 
-/** One card per row: the visible non-empty cells joined with 「·」; a coloured value shows as a small tag. */
-function Cards({ table, rows, onOpen }: { table: RecordTableRecord; rows: RecordRowRecord[]; onOpen: (id: string) => void }) {
-  const sorted = sortRows(table, rows);
+/** One card per row, newest first: the first 200, 「显示更多」 adds 200 more (a focused row is always shown). */
+function Cards({ table, rows, focusRowId, onOpen }: { table: RecordTableRecord; rows: RecordRowRecord[]; focusRowId: string | null; onOpen: (id: string) => void }) {
+  const sorted = useMemo(() => sortRows(table, rows), [table, rows]);
+  const { shown, more } = useShownRows(sorted, focusRowId);
   return (
     <>
       {rows.length === 0 && <p className="muted empty">还没有记录</p>}
       <ul className="record-cards" aria-label="记录">
-        {sorted.map((row) => {
-          const color = knownColor(row.row_color);
-          const parts: ReactNode[] = [];
-          for (const { col, view, text } of rowParts(table, row)) {
-            if (parts.length > 0) parts.push(' · ');
-            parts.push(
-              view.color || view.raw ? (
-                <span key={col.id} className={`rec-tag rec-${view.color ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>
-                  {text}
-                </span>
-              ) : (
-                <span key={col.id}>{text}</span>
-              ),
-            );
-          }
-          return (
-            <li key={row.id}>
-              <button type="button" className={`record-card${color ? ` rec-${color}` : ''}`} onClick={() => onOpen(row.id)}>
-                {parts}
-              </button>
-            </li>
-          );
-        })}
+        {shown.map((row) => (
+          <Card key={row.id} table={table} row={row} onOpen={onOpen} />
+        ))}
       </ul>
+      {more && (
+        <button type="button" className="link record-more" onClick={more}>
+          显示更多
+        </button>
+      )}
     </>
   );
 }
+
+/** A row's card: the visible non-empty cells joined with 「·」; a coloured value shows as a small tag. Memoised. */
+const Card = memo(function Card({ table, row, onOpen }: { table: RecordTableRecord; row: RecordRowRecord; onOpen: (id: string) => void }) {
+  const color = knownColor(row.row_color);
+  const parts: ReactNode[] = [];
+  for (const { col, view, text } of rowParts(table, row)) {
+    if (parts.length > 0) parts.push(' · ');
+    parts.push(
+      view.color || view.raw ? (
+        <span key={col.id} className={`rec-tag rec-${view.color ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>
+          {text}
+        </span>
+      ) : (
+        <span key={col.id}>{text}</span>
+      ),
+    );
+  }
+  return (
+    <li>
+      <button type="button" className={`record-card${color ? ` rec-${color}` : ''}`} onClick={() => onOpen(row.id)}>
+        {parts}
+      </button>
+    </li>
+  );
+});

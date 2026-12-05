@@ -145,6 +145,20 @@ describe('buildBackup', () => {
     expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
   });
 
+  it('leaves out a record row whose table is not exported (purged or missing locally)', async () => {
+    const t = await repo.create('record_tables', { name: '购物' });
+    const gone = await repo.create('record_tables', { name: '旧表' });
+    const kept = await repo.create('record_rows', { table_id: t.id });
+    const ofPurged = await repo.create('record_rows', { table_id: gone.id });
+    await db.raw.put('record_tables', { ...(await db.raw.get('record_tables', gone.id)), purged_at: '2026-11-05T11:00:00.000Z' });
+    const missing = await repo.create('record_rows', { table_id: '99999999-9999-4999-8999-999999999999' });
+    const f = await buildBackup(db);
+    const ids = f.tables.record_rows.map((r) => r.id);
+    expect(ids).toEqual([kept.id]);
+    expect(ids).not.toContain(ofPurged.id);
+    expect(ids).not.toContain(missing.id);
+  });
+
   it('does not change the stored records', async () => {
     const t = await repo.create('todos', { title: 'a' });
     const before = await db.raw.get('todos', t.id);

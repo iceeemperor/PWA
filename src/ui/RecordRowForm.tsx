@@ -27,6 +27,8 @@ export function valueOf(col: RecordColumn, d: Draft): { value: CellValue | null 
   if (t === '') return { value: null };
   switch (col.type) {
     case 'number': {
+      // Plain decimal digits only: Number() would also take 0x10, 0b11, 1e3.
+      if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return { error: `「${col.name}」要填数字` };
       const n = Number(t);
       return Number.isFinite(n) ? { value: n } : { error: `「${col.name}」要填数字` };
     }
@@ -99,7 +101,8 @@ export function RecordRowForm({ table, row, repo, onClose }: RecordRowFormProps)
   closeRef.current = requestClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeRef.current();
+      // An Escape the grid's cell editor or row menu already handled (the form stays open on a wide screen) is theirs.
+      if (e.key === 'Escape' && !e.defaultPrevented) closeRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);

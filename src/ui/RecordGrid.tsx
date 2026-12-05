@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject } from 'react';
 import type { Repo } from '../data/repo';
 import { deviceToday } from '../domain/time';
 import type { CellValue, RecordColumn, RecordRowRecord, RecordTableRecord } from '../domain/types';
 import { cellView, sortRows, visibleColumns } from '../records/cells';
 import { ColorPicker, knownColor } from './ColorPicker';
 import { addCode, canAddCode, draftOf, MAX_TEXT, valueOf } from './RecordRowForm';
+import { useShownRows } from './useShownRows';
 import { useWriteAttempt, WriteError } from './write-error';
 
 export interface RecordGridProps {
@@ -33,12 +34,25 @@ interface Menu {
   paint: 'cell' | 'row' | null;
 }
 
+/** What a row asks of the grid. Kept in a ref the rows share, so a row re-renders only when its own props change. */
+interface GridApi {
+  startEdit(row: RecordRowRecord, col: RecordColumn): void;
+  commit(e: Editing, draft: string): void;
+  cancel(e: Editing): void;
+  openMenu(m: Menu, trigger: HTMLElement | null): void;
+  setCheck(rowId: string, colId: string, checked: boolean): void;
+  addCode(colId: string, code: string): void;
+}
+
+/** Test hook: told each time a grid row renders. */
+export const gridRowRenderProbe: { onRender: ((rowId: string) => void) | null } = { onRender: null };
+
 /**
  * The wide-screen table. A cell edits in place and saves just that cell on Enter or when the field is left (also when
  * the page goes away mid-edit), and only when its text differs from what the editor opened with: a value another
  * device wrote meanwhile, or an odd value that does not fit the column, is never written back by a click and a blur.
  * Escape cancels. Saves run one after another. 「+ 新的一行」 adds a row (date columns set to today) that stays on
- * top while the page is open.
+ * top while the page is open. The newest 200 rows are shown, 「显示更多」 adds 200 more; a focused row is always shown.
  */
 export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
   const columns = useMemo(() => visibleColumns(table), [table]);
@@ -63,6 +77,7 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
     const top = added.map((id) => byId.get(id)).filter((r): r is RecordRowRecord => r !== undefined);
     return [...top, ...sortRows(table, rows.filter((r) => !added.includes(r.id)))];
   }, [table, rows, added, byId]);
+  const { shown, more } = useShownRows(ordered, focusRowId);
 
   const write = (fn: () => Promise<unknown>): Promise<boolean> => {
     const run = queue.current.then(() => attempt(fn));
@@ -86,6 +101,7 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
   function commit(e: Editing, draft: string) {
     if (finished.current.has(e.id) || saving.current.has(e.id)) return;
     if (draft === e.start) {
+      setError(null);
       closeSession(e.id);
       return;
     }
@@ -144,11 +160,15 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
   useEffect(() => {
     if (menuKey === null) return;
     menuRef.current?.querySelector<HTMLElement>('button')?.focus();
+    // In the capture phase and prevented, so the phone form's document listener (the form stays open on a wide
+    // screen) leaves this Escape alone.
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') closeMenuRef.current();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      closeMenuRef.current();
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
   }, [menuKey]);
 
   /** Tab stays inside the menu. */
@@ -167,65 +187,15 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
     }
   }
 
-  function cell(row: RecordRowRecord, col: RecordColumn) {
-    const view = cellView(col, row);
-    const manual = knownColor(row.cell_colors[col.id]);
-    const isEditing = editing?.rowId === row.id && editing.colId === col.id;
-    const onContextMenu = (ev: MouseEvent<HTMLTableCellElement>) => {
-      ev.preventDefault();
-      openMenu({ rowId: row.id, colId: col.id, paint: null }, ev.currentTarget.querySelector('button, input, select') ?? ev.currentTarget);
-    };
-    // A manual colour fills the cell; an automatic one (a status, a grey odd value) colours the value's tag.
-    const tagColor = manual ? null : view.color;
-    const content =
-      view.text === '' ? null : tagColor || view.raw ? (
-        <span className={`rec-tag rec-${tagColor ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>{view.text}</span>
-      ) : (
-        view.text
-      );
-    let body;
-    if (col.type === 'check') {
-      body = (
-        <>
-          <input
-            type="checkbox"
-            aria-label={col.name}
-            checked={row.cells[col.id] === true}
-            onChange={(ev) => {
-              const checked = ev.target.checked;
-              void write(() => repo.update('record_rows', row.id, { cells: { [col.id]: checked } }));
-            }}
-          />
-          {view.raw && content}
-        </>
-      );
-    } else if (isEditing) {
-      body = <CellEditor key={editing.id} col={col} session={editing} onCommit={commit} onCancel={cancel} />;
-    } else {
-      body = (
-        <>
-          <button
-            type="button"
-            className="record-cell"
-            aria-label={view.text === '' ? `${col.name}（空）` : `${col.name} ${view.text}`}
-            onClick={() => startEdit(row, col)}
-          >
-            {content}
-          </button>
-          {view.missingCode !== undefined && canAddCode(col, view.missingCode) && (
-            <button type="button" className="link record-add-code" onClick={() => void write(() => addCode(repo, table, col.id, view.missingCode!))}>
-              添加到代号表
-            </button>
-          )}
-        </>
-      );
-    }
-    return (
-      <td key={col.id} className={manual ? `rec-${manual}` : undefined} onContextMenu={onContextMenu}>
-        {body}
-      </td>
-    );
-  }
+  const api = useRef<GridApi>(null!);
+  api.current = {
+    startEdit,
+    commit,
+    cancel,
+    openMenu,
+    setCheck: (rowId, colId, checked) => void write(() => repo.update('record_rows', rowId, { cells: { [colId]: checked } })),
+    addCode: (colId, code) => void write(() => addCode(repo, table, colId, code)),
+  };
 
   const menuRow = menu ? byId.get(menu.rowId) : undefined;
 
@@ -248,37 +218,25 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
             </tr>
           </thead>
           <tbody>
-            {ordered.map((row) => {
-              const rowColor = knownColor(row.row_color);
-              const classes = [rowColor ? `rec-${rowColor}` : '', row.id === focusRowId ? 'focused' : ''].filter(Boolean).join(' ');
-              return (
-                <tr
-                  key={row.id}
-                  className={classes || undefined}
-                  ref={(el) => {
-                    if (el && scrollTo.current === row.id) {
-                      scrollTo.current = null;
-                      el.scrollIntoView?.({ block: 'center' });
-                    }
-                  }}
-                >
-                  {columns.map((c) => cell(row, c))}
-                  <td className="record-grid-actions">
-                    <button
-                      type="button"
-                      aria-label="这一行的操作"
-                      aria-haspopup="dialog"
-                      onClick={(ev) => openMenu({ rowId: row.id, colId: null, paint: null }, ev.currentTarget)}
-                    >
-                      ⋯
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
+            {shown.map((row) => (
+              <GridRow
+                key={row.id}
+                row={row}
+                columns={columns}
+                editing={editing?.rowId === row.id ? editing : null}
+                focused={row.id === focusRowId}
+                api={api}
+                scrollTo={scrollTo}
+              />
+            ))}
           </tbody>
         </table>
       </div>
+      {more && (
+        <button type="button" className="link record-more" onClick={more}>
+          显示更多
+        </button>
+      )}
       {menu && menuRow && (
         <div className="modal-backdrop" onClick={closeMenu}>
           <div
@@ -336,6 +294,112 @@ export function RecordGrid({ table, rows, repo, focusRowId }: RecordGridProps) {
     </div>
   );
 }
+
+interface GridRowProps {
+  row: RecordRowRecord;
+  columns: RecordColumn[];
+  /** The open cell editor, when it is in this row. */
+  editing: Editing | null;
+  /** A search hit: marked, and scrolled to once. */
+  focused: boolean;
+  api: MutableRefObject<GridApi>;
+  scrollTo: MutableRefObject<string | null>;
+}
+
+/** One grid row. Memoised: opening an editor, typing or a write elsewhere does not re-render the other rows. */
+const GridRow = memo(function GridRow({ row, columns, editing, focused, api, scrollTo }: GridRowProps) {
+  gridRowRenderProbe.onRender?.(row.id);
+  const rowColor = knownColor(row.row_color);
+  const classes = [rowColor ? `rec-${rowColor}` : '', focused ? 'focused' : ''].filter(Boolean).join(' ');
+
+  function cell(col: RecordColumn) {
+    const view = cellView(col, row);
+    const manual = knownColor(row.cell_colors[col.id]);
+    const onContextMenu = (ev: MouseEvent<HTMLTableCellElement>) => {
+      ev.preventDefault();
+      api.current.openMenu({ rowId: row.id, colId: col.id, paint: null }, ev.currentTarget.querySelector('button, input, select') ?? ev.currentTarget);
+    };
+    // A manual colour fills the cell; an automatic one (a status, a grey odd value) colours the value's tag.
+    const tagColor = manual ? null : view.color;
+    const content =
+      view.text === '' ? null : tagColor || view.raw ? (
+        <span className={`rec-tag rec-${tagColor ?? 'gray'}${view.raw ? ' rec-raw' : ''}`}>{view.text}</span>
+      ) : (
+        view.text
+      );
+    let body;
+    if (col.type === 'check') {
+      body = (
+        <>
+          <input
+            type="checkbox"
+            aria-label={col.name}
+            checked={row.cells[col.id] === true}
+            onChange={(ev) => api.current.setCheck(row.id, col.id, ev.target.checked)}
+          />
+          {view.raw && content}
+        </>
+      );
+    } else if (editing?.colId === col.id) {
+      body = (
+        <CellEditor
+          key={editing.id}
+          col={col}
+          session={editing}
+          onCommit={(e, d) => api.current.commit(e, d)}
+          onCancel={(e) => api.current.cancel(e)}
+        />
+      );
+    } else {
+      body = (
+        <>
+          <button
+            type="button"
+            className="record-cell"
+            aria-label={view.text === '' ? `${col.name}（空）` : `${col.name} ${view.text}`}
+            onClick={() => api.current.startEdit(row, col)}
+          >
+            {content}
+          </button>
+          {view.missingCode !== undefined && canAddCode(col, view.missingCode) && (
+            <button type="button" className="link record-add-code" onClick={() => api.current.addCode(col.id, view.missingCode!)}>
+              添加到代号表
+            </button>
+          )}
+        </>
+      );
+    }
+    return (
+      <td key={col.id} className={manual ? `rec-${manual}` : undefined} onContextMenu={onContextMenu}>
+        {body}
+      </td>
+    );
+  }
+
+  return (
+    <tr
+      className={classes || undefined}
+      ref={(el) => {
+        if (el && scrollTo.current === row.id) {
+          scrollTo.current = null;
+          el.scrollIntoView?.({ block: 'center' });
+        }
+      }}
+    >
+      {columns.map(cell)}
+      <td className="record-grid-actions">
+        <button
+          type="button"
+          aria-label="这一行的操作"
+          aria-haspopup="dialog"
+          onClick={(ev) => api.current.openMenu({ rowId: row.id, colId: null, paint: null }, ev.currentTarget)}
+        >
+          ⋯
+        </button>
+      </td>
+    </tr>
+  );
+});
 
 interface CellEditorProps {
   col: RecordColumn;

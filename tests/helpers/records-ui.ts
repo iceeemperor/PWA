@@ -63,3 +63,16 @@ export async function queuedOps(s: Services): Promise<QueuedOp[]> {
 export async function rowsOf(s: Services, tableId: string): Promise<RecordRowRecord[]> {
   return (await s.repo.list('record_rows')).filter((r) => r.table_id === tableId);
 }
+
+/**
+ * `n` rows with only a date (one day apart from 2020-01-01) and a note 「第{i}行」: row i is the (n - i)th newest.
+ * Returned in creation order, so rows[i] is 第{i}行.
+ */
+export async function manyRows(s: Services, tableId: string, n: number): Promise<RecordRowRecord[]> {
+  const out: RecordRowRecord[] = [];
+  for (let i = 0; i < n; i++) {
+    const date = new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
+    out.push(await s.repo.create('record_rows', { table_id: tableId, cells: { [C_DATE]: date, [C_NOTE]: `第${i}行` } }));
+  }
+  return out;
+}

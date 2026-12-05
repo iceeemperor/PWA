@@ -4,9 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import type { RecordColumn, RecordRowRecord } from '../../src/domain/types';
+import { gridRowRenderProbe } from '../../src/ui/RecordGrid';
+import { RecordTablePage } from '../../src/ui/RecordTablePage';
 import { TodosPage } from '../../src/ui/TodosPage';
 import { createTestServices } from '../helpers/ui-services';
-import { C_AMOUNT, C_CODE, C_DATE, C_NOTE, C_PAID, C_STATUS, COLUMNS, makeTable, queuedOps, rowsOf, S_DONE, S_WAIT, setWide } from '../helpers/records-ui';
+import { C_AMOUNT, C_CODE, C_DATE, C_NOTE, C_PAID, C_STATUS, COLUMNS, makeTable, manyRows, queuedOps, rowsOf, S_DONE, S_WAIT, setWide } from '../helpers/records-ui';
 
 // 2026-11-23 12:00 in Asia/Shanghai.
 const NOW = '2026-11-23T04:00:00Z';
@@ -284,4 +286,69 @@ it('the row menu takes the focus, keeps Tab inside, and gives the focus back to 
   await userEvent.keyboard('{Escape}');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(within(dataRows()[0]).getByRole('button', { name: '这一行的操作' })).toHaveFocus();
+});
+
+it('a bad number put back to the starting text closes the editor without the old 要填数字 message', async () => {
+  const t = await makeTable(s);
+  await s.repo.create('record_rows', { table_id: t.id, cells: { [C_AMOUNT]: 300 } });
+  await s.db.raw.clear('queue');
+  await openTable();
+  await waitFor(() => expect(dataRows()).toHaveLength(1));
+  await userEvent.click(within(dataRows()[0]).getByRole('button', { name: /^金额/ }));
+  const input = within(dataRows()[0]).getByRole('textbox', { name: '金额' });
+  await userEvent.type(input, 'x{Enter}');
+  expect(screen.getByRole('alert')).toHaveTextContent('「金额」要填数字');
+  await userEvent.type(input, '{Backspace}{Enter}');
+  expect(within(dataRows()[0]).queryByRole('textbox')).toBeNull();
+  expect(screen.queryByText('「金额」要填数字')).toBeNull();
+  expect(await queuedOps(s)).toEqual([]);
+});
+
+describe('a long table', () => {
+  const SHORT = [COLUMNS[0], COLUMNS[4]];
+
+  it('shows the newest 200 rows; 显示更多 adds 200 more until all are shown', async () => {
+    const t = await makeTable(s, { columns: SHORT });
+    await manyRows(s, t.id, 450);
+    await openTable();
+    await waitFor(() => expect(dataRows()).toHaveLength(200));
+    expect(within(dataRows()[0]).getByText('第449行')).toBeInTheDocument();
+    expect(within(dataRows()[199]).getByText('第250行')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '显示更多' }));
+    expect(dataRows()).toHaveLength(400);
+    await userEvent.click(screen.getByRole('button', { name: '显示更多' }));
+    expect(dataRows()).toHaveLength(450);
+    expect(screen.queryByRole('button', { name: '显示更多' })).toBeNull();
+  });
+
+  it('a search hit on the 350th newest row is shown and marked', async () => {
+    const t = await makeTable(s, { columns: SHORT });
+    const rows = await manyRows(s, t.id, 450);
+    render(<RecordTablePage services={s} tableId={t.id} focusRowId={rows[100].id} onBack={() => {}} />);
+    await waitFor(() => expect(dataRows()).toHaveLength(400));
+    expect(screen.getByText('第100行').closest('tr')).toHaveClass('focused');
+    expect(screen.getByRole('button', { name: '显示更多' })).toBeInTheDocument();
+  });
+
+  it('opening and typing in one cell, or a sync status event, re-renders no other row', async () => {
+    const t = await makeTable(s, { columns: SHORT });
+    const rows = await manyRows(s, t.id, 3);
+    await openTable();
+    await waitFor(() => expect(dataRows()).toHaveLength(3));
+    const rendered: string[] = [];
+    gridRowRenderProbe.onRender = (id) => rendered.push(id);
+    try {
+      await userEvent.click(within(dataRows()[0]).getByRole('button', { name: /^备注/ }));
+      await userEvent.type(within(dataRows()[0]).getByRole('textbox', { name: '备注' }), '加{Escape}');
+      expect(rendered.length).toBeGreaterThan(0);
+      expect(new Set(rendered)).toEqual(new Set([rows[2].id]));
+      rendered.length = 0;
+      await act(async () => {
+        await s.engine.sync();
+      });
+      expect(rendered).toEqual([]);
+    } finally {
+      gridRowRenderProbe.onRender = null;
+    }
+  });
 });

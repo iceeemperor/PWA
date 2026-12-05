@@ -82,12 +82,15 @@ function tableCsv(t: RecordTableRecord, rows: RecordRowRecord[]): Uint8Array {
   return strToU8(`${BOM}${lines.join('\r\n')}\r\n`);
 }
 
-/** A table name as a file name: characters no file system takes become _; a name Windows reserves gets a _ after it. */
+/**
+ * A table name as a file name: characters no file system takes become _; a name Windows reserves (also before a dot,
+ * as in con.txt) gets a _ after it.
+ */
 function csvFileStem(name: string): string {
   // eslint-disable-next-line no-control-regex
   const stem = name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, '_').replace(/^\s+|[\s.]+$/g, '');
   if (stem === '') return '_';
-  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem) ? `${stem}_` : stem;
+  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem.split('.')[0]) ? `${stem}_` : stem;
 }
 
 export function buildMarkdownZip(

@@ -2069,6 +2069,10 @@ button.restore {
   min-height: 44px;
   margin-bottom: 8px;
 }
+.record-more {
+  min-height: 44px;
+  margin-top: 8px;
+}
 .record-grid-scroll {
   overflow-x: auto;
 }

@@ -144,6 +144,13 @@ describe('buildMarkdownZip: record tables', () => {
     expect(Object.keys(files).sort()).toEqual(['records/CON_.csv', 'records/Com1_.csv', 'records/LPT9_.csv', 'records/console.csv', 'records/nul_.csv']);
   });
 
+  it('a table name whose part before the first dot is a Windows device (con.txt, NUL.a.b) gets a _ after its name', () => {
+    const names = ['con.txt', 'NUL.a.b', 'aux.', 'console.txt'];
+    const files = unzip(buildMarkdownZip({ notes: [], journal: [], record_tables: names.map((n, i) => table(`t${i}`, n)), record_rows: [] }, 'all'));
+    // 'aux.' loses its trailing dot first, so it is plain aux.
+    expect(Object.keys(files).sort()).toEqual(['records/NUL.a.b_.csv', 'records/aux_.csv', 'records/con.txt_.csv', 'records/console.txt.csv']);
+  });
+
   it('the 只导出日记 scope has no records', () => {
     const files = unzip(buildMarkdownZip({ notes: [], journal: [j('2026-11-05')], record_tables: [table('t1', '购物')], record_rows: [] }, 'journal'));
     expect(Object.keys(files)).toEqual(['journal/2026-11-05.md']);

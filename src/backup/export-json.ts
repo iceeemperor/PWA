@@ -31,6 +31,9 @@ export async function buildBackup(db: LocalDb, now: () => Date = () => new Date(
   // refuses it), so it is left out. The file's events are the live and trashed ones; tombstones are not exported.
   const eventIds = new Set(tables.events.map((r) => r.id));
   tables.event_overrides = tables.event_overrides.filter((r) => eventIds.has(r.event_id));
+  // Likewise a record row whose table is not in the file: the app never shows it, and it would make the import fail.
+  const tableIds = new Set(tables.record_tables.map((r) => r.id));
+  tables.record_rows = tables.record_rows.filter((r) => tableIds.has(r.table_id));
 
   return { format: BACKUP_FORMAT, version: BACKUP_VERSION, exported_at: now().toISOString(), tables };
 }

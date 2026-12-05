@@ -4,9 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import type { RecordRowRecord } from '../../src/domain/types';
+import { valueOf } from '../../src/ui/RecordRowForm';
 import { TodosPage } from '../../src/ui/TodosPage';
 import { createTestServices } from '../helpers/ui-services';
-import { C_AMOUNT, C_CODE, C_DATE, C_NOTE, C_STATUS, makeTable, queuedOps, rowsOf, S_WAIT, setWide } from '../helpers/records-ui';
+import { C_AMOUNT, C_CODE, C_DATE, C_NOTE, C_STATUS, COLUMNS, makeTable, manyRows, queuedOps, rowsOf, S_WAIT, setWide } from '../helpers/records-ui';
 
 // 2026-11-23 12:00 in Asia/Shanghai.
 const NOW = '2026-11-23T04:00:00Z';
@@ -229,4 +230,48 @@ it('the code chips are a group named after their column', async () => {
   await userEvent.click(screen.getByRole('button', { name: '添加一行' }));
   const chips = within(form()).getByRole('group', { name: '类型的代号' });
   expect(within(chips).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 乐高', '2 食物']);
+});
+
+it('a number is plain decimal digits: 0x10, 0b11, 1e3 and Infinity are not numbers', () => {
+  const col = { id: C_AMOUNT, name: '金额', type: 'number' as const, hidden: false };
+  for (const t of ['0x10', '0b11', '0o7', '1e3', 'Infinity', '-', '.', '1.2.3', '1 2']) {
+    expect(valueOf(col, t), t).toEqual({ error: '「金额」要填数字' });
+  }
+  for (const [t, n] of [['12', 12], [' -3.5 ', -3.5], ['+2', 2], ['.5', 0.5], ['5.', 5], ['007', 7], ['0', 0]] as const) {
+    expect(valueOf(col, t), t).toEqual({ value: n });
+  }
+});
+
+it('with the form open on a wide screen, Escape in a grid cell or the grid row menu leaves the form open', async () => {
+  const t = await makeTable(s);
+  await s.repo.create('record_rows', { table_id: t.id, cells: { [C_NOTE]: '甲' } });
+  await openTable();
+  await userEvent.click(screen.getByRole('button', { name: '添加一行' }));
+  await userEvent.type(within(form()).getByLabelText('备注'), '还没保存');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  act(() => setWide(true));
+  const row = () => within(screen.getByRole('table')).getAllByRole('row')[1];
+  await waitFor(() => expect(row()).toBeInTheDocument());
+
+  await userEvent.click(within(row()).getByRole('button', { name: /^金额/ }));
+  await userEvent.keyboard('{Escape}');
+  expect(within(row()).queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('dialog', { name: '新的一行' })).toBeInTheDocument();
+
+  await userEvent.click(within(row()).getByRole('button', { name: '这一行的操作' }));
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: '行操作' })).toBeNull();
+  expect(screen.getByRole('dialog', { name: '新的一行' })).toBeInTheDocument();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it('the cards show the newest 200 rows; 显示更多 adds 200 more', async () => {
+  const t = await makeTable(s, { columns: [COLUMNS[0], COLUMNS[4]] });
+  await manyRows(s, t.id, 250);
+  await openTable();
+  await waitFor(() => expect(cards()).toHaveLength(200));
+  expect(cards()[0]).toHaveTextContent('第249行');
+  await userEvent.click(screen.getByRole('button', { name: '显示更多' }));
+  expect(cards()).toHaveLength(250);
+  expect(screen.queryByRole('button', { name: '显示更多' })).toBeNull();
 });
