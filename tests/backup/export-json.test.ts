@@ -125,6 +125,26 @@ describe('buildBackup', () => {
     expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
   });
 
+  it('exports record_tables and record_rows, trashed ones included, tombstones left out', async () => {
+    const col = '00000000-0000-4000-8000-00000000aaaa';
+    const t = await repo.create('record_tables', { name: '购物', columns: [{ id: col, name: '金额', type: 'number', hidden: true }] });
+    const gone = await repo.create('record_tables', { name: '旧表' });
+    const r1 = await repo.create('record_rows', { table_id: t.id, cells: { [col]: 30 } });
+    const r2 = await repo.create('record_rows', { table_id: t.id, cells: { [col]: 5 } });
+    const r3 = await repo.create('record_rows', { table_id: gone.id });
+    await repo.remove('record_rows', r2.id);
+    await repo.remove('record_tables', gone.id);
+    const dead = await repo.create('record_rows', { table_id: t.id });
+    await db.raw.put('record_rows', { ...(await db.raw.get('record_rows', dead.id)), cells: {}, purged_at: '2026-11-05T11:00:00.000Z' });
+    const f = await buildBackup(db);
+    expect(f.tables.record_tables.map((r) => r.id).sort()).toEqual([t.id, gone.id].sort());
+    expect(f.tables.record_rows.map((r) => r.id).sort()).toEqual([r1.id, r2.id, r3.id].sort());
+    // A hidden column's values stay in the full backup.
+    expect(f.tables.record_rows.find((r) => r.id === r1.id)).toMatchObject({ cells: { [col]: 30 } });
+    for (const r of [...f.tables.record_tables, ...f.tables.record_rows]) for (const k of ['user_id', 'rev', 'purged_at']) expect(r).not.toHaveProperty(k);
+    expect(validateBackup(JSON.parse(JSON.stringify(f)))).toMatchObject({ ok: true });
+  });
+
   it('does not change the stored records', async () => {
     const t = await repo.create('todos', { title: 'a' });
     const before = await db.raw.get('todos', t.id);

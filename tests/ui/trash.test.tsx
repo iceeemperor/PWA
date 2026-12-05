@@ -10,6 +10,7 @@ import { setOccurrence } from '../../src/calendar/occurrence-writes';
 import { PurgedRecordError } from '../../src/data/repo';
 import { Settings } from '../../src/ui/Settings';
 import { TrashSection, daysUntilPurge } from '../../src/ui/TrashSection';
+import { C_AMOUNT, C_CODE, makeTable } from '../helpers/records-ui';
 import { createTestServices } from '../helpers/ui-services';
 
 let services: Services;
@@ -300,5 +301,42 @@ describe('TrashSection', () => {
     const trashH = await screen.findByRole('heading', { name: '回收站' });
     const failedH = await screen.findByRole('heading', { name: '同步失败' });
     expect(trashH.compareDocumentPosition(failedH) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('TrashSection record tables', () => {
+  const records = async () => {
+    const t = await makeTable(services);
+    const r1 = await services.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '1', [C_AMOUNT]: 30 } });
+    const r2 = await services.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '2' } });
+    const r3 = await services.repo.create('record_rows', { table_id: t.id, cells: { [C_AMOUNT]: 7 } });
+    return { t, r1, r2, r3 };
+  };
+
+  it('the trash lists a trashed table as 含 N 行 without its rows; restoring brings rows back but not individually trashed ones', async () => {
+    const { t, r1, r2, r3 } = await records();
+    await services.repo.remove('record_rows', r3.id);
+    await services.repo.remove('record_tables', t.id);
+    render(<TrashSection services={services} />);
+    await screen.findByRole('heading', { name: '记录表' });
+    expect(screen.getAllByTestId('trash-record-title').map((n) => n.textContent)).toEqual(['购物（含 2 行）']);
+    await userEvent.click(within(screen.getByText('购物（含 2 行）').closest('li')!).getByRole('button', { name: '恢复' }));
+    await waitFor(async () => expect((await services.repo.list('record_tables')).map((x) => x.id)).toEqual([t.id]));
+    expect((await services.repo.list('record_rows')).map((x) => x.id).sort()).toEqual([r1.id, r2.id].sort());
+    // The row trashed on its own stays in the trash, now listed under its live table.
+    await waitFor(() => expect(screen.getAllByTestId('trash-record-title').map((n) => n.textContent)).toEqual(['购物 · $7']));
+  });
+
+  it('the trash lists individually trashed rows of a live table as 表名 · 概括, restorable', async () => {
+    const { r1, r2, r3 } = await records();
+    await services.repo.remove('record_rows', r1.id);
+    await services.repo.remove('record_rows', r2.id);
+    render(<TrashSection services={services} />);
+    await screen.findByRole('heading', { name: '记录表' });
+    expect(screen.getAllByTestId('trash-record-title').map((n) => n.textContent).sort()).toEqual(['购物 · 1 乐高 · $30', '购物 · 2 食物'].sort());
+    expect(screen.queryByText('回收站是空的')).toBeNull();
+    await userEvent.click(within(screen.getByText('购物 · 2 食物').closest('li')!).getByRole('button', { name: '恢复' }));
+    await waitFor(async () => expect((await services.repo.list('record_rows')).map((x) => x.id).sort()).toEqual([r2.id, r3.id].sort()));
+    await waitFor(() => expect(screen.getAllByTestId('trash-record-title').map((n) => n.textContent)).toEqual(['购物 · 1 乐高 · $30']));
   });
 });

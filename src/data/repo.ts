@@ -441,8 +441,10 @@ export function createRepo(db: LocalDb, deps: RepoDeps): Repo {
         const records: StoredRecord[] = await db.raw.getAll(t);
         return records.filter((r) => r.purged_at === null && r.deleted_at === null).map((r) => typed<T>(r));
       };
-      const [todos, events, notes, journal] = await Promise.all([live('todos'), live('events'), live('notes'), live('journal')]);
-      return searchRecords({ todos, events, notes, journal }, q, o, searchCache);
+      const [todos, events, notes, journal, record_tables, record_rows] = await Promise.all([
+        live('todos'), live('events'), live('notes'), live('journal'), live('record_tables'), live('record_rows'),
+      ]);
+      return searchRecords({ todos, events, notes, journal, record_tables, record_rows }, q, o, searchCache);
     },
   };
 }

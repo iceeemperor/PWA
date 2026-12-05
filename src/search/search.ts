@@ -1,12 +1,13 @@
 import { eventDate } from '../agenda/agenda';
 import { deviceTimeZone } from '../domain/time';
 import { firstLine } from '../notes/markdown';
-import type { EventRecord, JournalRecord, NoteRecord, TableName, TodoRecord } from '../domain/types';
+import { cellView, monthDay, rowSummary, visibleColumns } from '../records/cells';
+import type { EventRecord, JournalRecord, NoteRecord, RecordRowRecord, RecordTableRecord, TableName, TodoRecord } from '../domain/types';
 import { graphemeBounds, highlightRanges, normalize, queryTerms } from './normalize';
 
-export type SearchGroup = 'todo' | 'goal' | 'event' | 'memo' | 'note' | 'journal';
+export type SearchGroup = 'todo' | 'goal' | 'event' | 'memo' | 'note' | 'journal' | 'record';
 /** The order the groups are shown in (plan decision 4). */
-export const SEARCH_GROUPS: readonly SearchGroup[] = ['todo', 'goal', 'event', 'memo', 'note', 'journal'];
+export const SEARCH_GROUPS: readonly SearchGroup[] = ['todo', 'goal', 'event', 'memo', 'note', 'journal', 'record'];
 
 export interface SearchHit {
   table: TableName;
@@ -23,6 +24,8 @@ export interface SearchHit {
    */
   date: string | null;
   status: 'done' | 'archived' | null;
+  /** A record row's table id; null for everything else (a record table hit included). */
+  parent_id: string | null;
 }
 
 export interface SearchOptions {
@@ -38,6 +41,9 @@ export interface SearchData {
   events: EventRecord[];
   notes: NoteRecord[];
   journal: JournalRecord[];
+  record_tables: RecordTableRecord[];
+  /** Rows whose table is not in `record_tables` (trashed or gone) are not searched. */
+  record_rows: RecordRowRecord[];
 }
 
 export interface SearchResult {
@@ -73,6 +79,26 @@ interface Entry {
   /** Worked out for shown hits only (an event's needs its zone). */
   date: () => string | null;
   status: 'done' | 'archived' | null;
+  parent_id: string | null;
+  /** Listed before the other hits of its group (a record table before its rows). */
+  first?: boolean;
+  /**
+   * A record row: at least one term must be in its own text (not only in the table name, fields[0]), and the snippet
+   * is this text (the row summary) instead of the searched fields.
+   */
+  ownText?: () => string;
+}
+
+/** A record row's own searched text: its visible cells as shown (codes as 代号 含义, statuses by name), dates both ways. */
+function rowText(t: RecordTableRecord, row: RecordRowRecord): string {
+  const parts: string[] = [];
+  for (const col of visibleColumns(t)) {
+    const view = cellView(col, row);
+    if (view.text === '') continue;
+    parts.push(view.text);
+    if (col.type === 'date' && !view.raw) parts.push(monthDay(view.text));
+  }
+  return parts.join('\n');
 }
 
 function entries(data: SearchData, tz: string): Entry[] {
@@ -82,7 +108,7 @@ function entries(data: SearchData, tz: string): Entry[] {
       table: 'todos', id: r.id, group: r.kind, updated_at: r.updated_at,
       fields: [r.title, r.note, ...stepTexts(r.steps)],
       title: () => r.title,
-      date: () => null, status: r.done ? 'done' : null,
+      date: () => null, status: r.done ? 'done' : null, parent_id: null,
     });
   }
   for (const r of data.events) {
@@ -90,7 +116,7 @@ function entries(data: SearchData, tz: string): Entry[] {
       table: 'events', id: r.id, group: 'event', updated_at: r.updated_at,
       fields: [r.title, r.note],
       title: () => r.title,
-      date: () => eventDate(r, tz), status: null,
+      date: () => eventDate(r, tz), status: null, parent_id: null,
     });
   }
   for (const r of data.notes) {
@@ -99,7 +125,7 @@ function entries(data: SearchData, tz: string): Entry[] {
       fields: [r.title, r.body, ...stepTexts(r.checklist), ...r.labels],
       // A memo, and a note without a title, are shown by the first line of the body.
       title: () => (r.kind === 'note' && r.title.trim() !== '' ? r.title : firstLine(r.body, SNIPPET_LENGTH)),
-      date: () => null, status: r.archived ? 'archived' : null,
+      date: () => null, status: r.archived ? 'archived' : null, parent_id: null,
     });
   }
   for (const r of data.journal) {
@@ -107,7 +133,31 @@ function entries(data: SearchData, tz: string): Entry[] {
       table: 'journal', id: r.id, group: 'journal', updated_at: r.updated_at,
       fields: [r.date, r.body],
       title: () => r.date,
-      date: () => r.date, status: null,
+      date: () => r.date, status: null, parent_id: null,
+    });
+  }
+  const tables = new Map<string, RecordTableRecord>();
+  for (const t of data.record_tables) if (t.deleted_at === null && t.purged_at === null) tables.set(t.id, t);
+  const counts = new Map<string, number>();
+  for (const r of data.record_rows) {
+    const t = tables.get(r.table_id);
+    if (t === undefined || r.deleted_at !== null || r.purged_at !== null) continue;
+    counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+    out.push({
+      table: 'record_rows', id: r.id, group: 'record', updated_at: r.updated_at,
+      fields: [t.name, rowText(t, r)],
+      title: () => t.name,
+      date: () => null, status: null, parent_id: t.id,
+      ownText: () => rowSummary(t, r),
+    });
+  }
+  // A query that lands only in a table's name finds the table once (spec 8), not each of its rows.
+  for (const t of tables.values()) {
+    out.push({
+      table: 'record_tables', id: t.id, group: 'record', updated_at: t.updated_at,
+      fields: [t.name, `${counts.get(t.id) ?? 0} 行`],
+      title: () => t.name,
+      date: () => null, status: null, parent_id: null, first: true,
     });
   }
   return out;
@@ -190,7 +240,7 @@ export function searchRecords(data: SearchData, q: string, o?: SearchOptions, ca
   const terms = queryTerms(q);
   if (terms.length === 0) return { hits: [], totals };
   const matched: Record<SearchGroup, { e: Entry; raw: string; text: string }[]> = {
-    todo: [], goal: [], event: [], memo: [], note: [], journal: [],
+    todo: [], goal: [], event: [], memo: [], note: [], journal: [], record: [],
   };
   for (const e of all) {
     const raw = e.fields.join('\n');
@@ -201,7 +251,17 @@ export function searchRecords(data: SearchData, q: string, o?: SearchOptions, ca
       text = normalize(raw);
       cache?.set(e.id, { raw, text });
     }
-    if (terms.every((t) => text.includes(t))) matched[e.group].push({ e, raw, text });
+    if (!terms.every((t) => text.includes(t))) continue;
+    if (e.ownText) {
+      // A row counts only when a term lands in its own text, after the table name and its newline.
+      const ownAt = normalize(e.fields[0]).length + 1;
+      if (!terms.some((t) => text.indexOf(t, ownAt) >= 0)) continue;
+    } else if (e.table === 'record_tables') {
+      // A table is found by its name alone; the row count after it is only its snippet.
+      const name = normalize(e.fields[0]);
+      if (!terms.every((t) => name.includes(t))) continue;
+    }
+    matched[e.group].push({ e, raw, text });
   }
   const limit = o?.limit;
   const hits: SearchHit[] = [];
@@ -209,10 +269,26 @@ export function searchRecords(data: SearchData, q: string, o?: SearchOptions, ca
     const list = matched[g];
     totals[g] = list.length;
     list.sort((a, b) =>
+      a.e.first !== b.e.first ? (a.e.first ? -1 : 1) :
       a.e.updated_at < b.e.updated_at ? 1 : a.e.updated_at > b.e.updated_at ? -1 : a.e.id < b.e.id ? -1 : 1,
     );
     for (const { e, raw, text } of limit === undefined ? list : list.slice(0, Math.max(0, limit))) {
       const title = e.title();
+      if (e.ownText) {
+        const own = e.ownText();
+        const norm = normalize(own);
+        let at = -1;
+        for (const t of terms) {
+          const i = norm.indexOf(t);
+          if (i >= 0 && (at < 0 || i < at)) at = i;
+        }
+        const { snippet, ranges } = buildSnippet(own, terms, at);
+        hits.push({
+          table: e.table, id: e.id, group: g, title, titleRanges: highlightRanges(title, terms),
+          snippet, snippetRanges: ranges, updated_at: e.updated_at, date: null, status: null, parent_id: e.parent_id,
+        });
+        continue;
+      }
       // The snippet text is everything after the first field; in the normalized text it starts after the normalized
       // first field and its newline.
       const bodyAt = normalize(e.fields[0]).length + 1;
@@ -225,6 +301,7 @@ export function searchRecords(data: SearchData, q: string, o?: SearchOptions, ca
       hits.push({
         table: e.table, id: e.id, group: g, title, titleRanges: highlightRanges(title, terms),
         snippet, snippetRanges: ranges, updated_at: e.updated_at, date: e.date(), status: e.status,
+        parent_id: e.parent_id,
       });
     }
   }

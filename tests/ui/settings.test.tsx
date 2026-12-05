@@ -123,6 +123,22 @@ describe('Settings (brief)', () => {
     expect(strFromU8(files['journal/2026-11-03.md'])).toBe('今天很好');
   });
 
+  it('the Markdown zip has records/{name}.csv for live tables; 只导出日记 leaves them out', async () => {
+    const t = await repo.create('record_tables', { name: '购物', columns: [{ id: 'aaaaaaaa-0000-4000-8000-000000000001', name: '备注', type: 'text', hidden: false }] });
+    await repo.create('record_rows', { table_id: t.id, cells: { 'aaaaaaaa-0000-4000-8000-000000000001': '乐高' } });
+    const gone = await repo.create('record_tables', { name: '删了' });
+    await repo.remove('record_tables', gone.id);
+    await clickText('导出 Markdown');
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+    const files = unzipSync(vi.mocked(buildMarkdownZip).mock.results[0].value as Uint8Array);
+    expect(Object.keys(files)).toEqual(['records/购物.csv']);
+    expect(strFromU8(files['records/购物.csv'])).toContain('乐高');
+    await choose('只导出日记');
+    await clickText('导出 Markdown');
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(2));
+    expect(Object.keys(unzipSync(vi.mocked(buildMarkdownZip).mock.results[1].value as Uint8Array))).toEqual([]);
+  });
+
   it('the restore-purged checkbox is unchecked by default', () => {
     expect(screen.getByLabelText('同时找回已被永久清除的记录')).not.toBeChecked();
   });
@@ -264,7 +280,7 @@ describe('Settings: edges', () => {
     expect(screen.getByLabelText('全部')).toBeChecked();
     await clickText('导出 Markdown');
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith('productivity-app-markdown-2026-11-05.zip', expect.any(Blob)));
-    expect(buildMarkdownZip).toHaveBeenCalledWith({ notes: [], journal: [] }, 'all');
+    expect(buildMarkdownZip).toHaveBeenCalledWith({ notes: [], journal: [], record_tables: [], record_rows: [] }, 'all');
     expect(vi.mocked(saveFile).mock.calls[0][1].type).toBe('application/zip');
     expect(await db.getMeta('last_export_at')).toBeUndefined();
   });

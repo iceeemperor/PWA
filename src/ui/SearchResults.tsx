@@ -2,12 +2,12 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Services } from '../app/services';
 import { SEARCH_GROUPS, type SearchGroup, type SearchHit, type SearchResult } from '../search/search';
 
-const LABELS: Record<SearchGroup, string> = { todo: '待办', goal: '目标', event: '日历', memo: '备忘', note: '笔记', journal: '日记' };
+const LABELS: Record<SearchGroup, string> = { todo: '待办', goal: '目标', event: '日历', memo: '备忘', note: '笔记', journal: '日记', record: '记录表' };
 const STATUS_LABELS = { done: '已完成', archived: '已归档' } as const;
 const DEBOUNCE_MS = 150;
 const GROUP_LIMIT = 20;
 /** Tables whose changes can alter a result (event_overrides are not searched). */
-const SEARCHED_TABLES: readonly (string | null | undefined)[] = ['todos', 'events', 'notes', 'journal'];
+const SEARCHED_TABLES: readonly (string | null | undefined)[] = ['todos', 'events', 'notes', 'journal', 'record_tables', 'record_rows'];
 
 /** Text with the [start, end) ranges wrapped in <mark>. Plain text nodes only: nothing is parsed as HTML. */
 function Highlighted({ text, ranges }: { text: string; ranges: [number, number][] }) {

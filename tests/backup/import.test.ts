@@ -131,6 +131,31 @@ describe('importBackup: the brief', () => {
     await c.engine.sync();
     expect((await exportable(c)).journal).toEqual((await exportable(a)).journal);
   });
+  it('the full JSON backup carries record_tables and record_rows, trashed ones too, and imports back as all skipped', async () => {
+    const a = await device('a', cloudA);
+    const col = '00000000-0000-4000-8000-00000000aaaa';
+    const t = await a.repo.create('record_tables', { name: '购物', columns: [{ id: col, name: '金额', type: 'number', hidden: false }] });
+    const gone = await a.repo.create('record_tables', { name: '旧表' });
+    await a.repo.create('record_rows', { table_id: t.id, cells: { [col]: 30 } });
+    const r2 = await a.repo.create('record_rows', { table_id: t.id, cells: { [col]: 5 } });
+    await a.repo.create('record_rows', { table_id: gone.id });
+    await a.repo.remove('record_rows', r2.id);
+    await a.repo.remove('record_tables', gone.id);
+    await a.engine.sync();
+    const text = JSON.stringify(await buildBackup(a.db));
+    expect(JSON.parse(text).tables.record_tables).toHaveLength(2);
+    expect(JSON.parse(text).tables.record_rows).toHaveLength(3);
+    const again = await importBackup(cloudA, text, { restorePurged: false });
+    expect(again).toMatchObject({ ok: true, summary: { added: 0, skipped: { exists: 5 } } });
+    const first = await importBackup(cloudB, text, { restorePurged: false });
+    expect(first).toMatchObject({ ok: true, summary: { added: 5 } });
+    const c = await device('c', cloudB);
+    await c.engine.sync();
+    const [mine, theirs] = [await exportable(c), await exportable(a)];
+    expect(mine.record_tables).toEqual(theirs.record_tables);
+    expect(mine.record_rows).toEqual(theirs.record_rows);
+  });
+
   it('importing the same file twice skips everything the second time', async () => {
     const { text } = await exportFromA();
     await importBackup(cloudB, text, { restorePurged: false }); const r = await importBackup(cloudB, text, { restorePurged: false });

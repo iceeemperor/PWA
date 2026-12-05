@@ -1,6 +1,7 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { buildMarkdownZip, type JournalLike, type NoteLike } from '../../src/backup/export-markdown';
+import type { RecordColumn, RecordRowRecord, RecordTableRecord } from '../../src/domain/types';
 
 let n = 0;
 function note(over: Partial<NoteLike> = {}): NoteLike {
@@ -88,5 +89,74 @@ describe('buildMarkdownZip', () => {
   it('suffixes duplicate journal dates', () => {
     const keys = Object.keys(unzip(buildMarkdownZip({ notes: [], journal: [j('2026-11-05'), j('2026-11-05'), j('2026-11-05')] }, 'all'))).sort();
     expect(keys).toEqual(['journal/2026-11-05-2.md', 'journal/2026-11-05-3.md', 'journal/2026-11-05.md']);
+  });
+});
+
+describe('buildMarkdownZip: record tables', () => {
+  const common = (id: string, created = '2026-11-01T00:00:00.000Z') => ({
+    id, user_id: 'u', created_at: created, updated_at: created, rev: 1, deleted_at: null as string | null, purged_at: null as string | null,
+  });
+  const columns: RecordColumn[] = [
+    { id: 'c-date', name: '日期', type: 'date', hidden: false },
+    { id: 'c-code', name: '类型', type: 'code', hidden: false, legend: [{ code: '1', label: '乐高' }, { code: '2', label: '食物' }] },
+    { id: 'c-amt', name: '金额', type: 'number', hidden: false, unit: '$', unit_position: 'before' },
+    { id: 'c-st', name: '状态', type: 'status', hidden: false, options: [{ id: 's1', label: '已到', color: 'green' }] },
+    { id: 'c-note', name: '备注', type: 'text', hidden: false },
+    { id: 'c-paid', name: '已付', type: 'check', hidden: false },
+    { id: 'c-old', name: '旧列', type: 'text', hidden: true },
+  ];
+  const table = (id: string, name: string, f: Partial<RecordTableRecord> = {}): RecordTableRecord => ({
+    ...common(id), name, columns, chart: { sum_column: null, group_column: null, date_column: null, period: 'month' }, ...f,
+  });
+  const row = (id: string, table_id: string, cells: RecordRowRecord['cells'], f: Partial<RecordRowRecord> = {}): RecordRowRecord => ({
+    ...common(id), table_id, cells, cell_colors: {}, row_color: null, ...f,
+  });
+  const BOM = '\uFEFF';
+  // strFromU8 drops a leading BOM; this keeps it, so the tests see it.
+  const unzip = (bytes: Uint8Array): Record<string, string> =>
+    Object.fromEntries(Object.entries(unzipSync(bytes)).map(([k, v]) => [k, new TextDecoder('utf-8', { ignoreBOM: true }).decode(v)]));
+
+  it('the Markdown zip has records/{name}.csv with a BOM, visible columns, 代号 含义, 状态名, 是/否, plain numbers; bad file name characters become _ and duplicates get -2', () => {
+    const shop = table('t1', '购物');
+    const rows = [
+      row('r1', 't1', { 'c-date': '2026-03-05', 'c-code': '1', 'c-amt': 30, 'c-st': 's1', 'c-note': 'a, "b"\nc', 'c-paid': true, 'c-old': 'secret' }),
+      row('r2', 't1', { 'c-date': '2026-03-06', 'c-code': '2', 'c-amt': 0.1 + 0.2, 'c-paid': false }),
+      row('gone', 't1', { 'c-note': 'trashed row' }, { deleted_at: '2026-11-02T00:00:00.000Z' }),
+    ];
+    const files = unzip(buildMarkdownZip({
+      notes: [], journal: [],
+      record_tables: [shop, table('t2', 'a/b:c?'), table('t3', 'a/b:c?'), table('t4', '删了', { deleted_at: '2026-11-02T00:00:00.000Z' })],
+      record_rows: [...rows, row('r4', 't4', { 'c-note': 'x' })],
+    }, 'all'));
+    expect(Object.keys(files).sort()).toEqual(['records/a_b_c_-2.csv', 'records/a_b_c_.csv', 'records/购物.csv']);
+    // Newest date first, as the table shows them; RFC 4180 quoting; CRLF line ends.
+    expect(files['records/购物.csv']).toBe(
+      `${BOM}日期,类型,金额,状态,备注,已付\r\n` +
+      '2026-03-06,2 食物,0.3,,,否\r\n' +
+      '2026-03-05,1 乐高,30,已到,"a, ""b""\nc",是\r\n',
+    );
+    expect(files['records/a_b_c_.csv']).toBe(`${BOM}日期,类型,金额,状态,备注,已付\r\n`);
+  });
+
+  it('the 只导出日记 scope has no records', () => {
+    const files = unzip(buildMarkdownZip({ notes: [], journal: [j('2026-11-05')], record_tables: [table('t1', '购物')], record_rows: [] }, 'journal'));
+    expect(Object.keys(files)).toEqual(['journal/2026-11-05.md']);
+  });
+
+  it('the CSV survives a hidden column, a changed type and an unknown status', () => {
+    const broken = table('t1', '账', {
+      columns: [
+        { id: 'c-amt', name: '金额', type: 'date', hidden: false }, // was a number
+        { id: 'c-st', name: '状态', type: 'status', hidden: false, options: [] }, // its status was deleted
+        { id: 'c-code', name: '类型', type: 'code', hidden: false, legend: [] }, // its code was deleted
+        { id: 'c-note', name: '备注', type: 'check', hidden: false }, // was text
+        { id: 'c-paid', name: '已付', type: 'number', hidden: true }, // deleted
+      ],
+    });
+    const files = unzip(buildMarkdownZip({
+      notes: [], journal: [], record_tables: [broken],
+      record_rows: [row('r', 't1', { 'c-amt': 42, 'c-st': 's-gone', 'c-code': '9', 'c-note': '文字', 'c-paid': 1 })],
+    }, 'all'));
+    expect(files['records/账.csv']).toBe(`${BOM}金额,状态,类型,备注\r\n42,s-gone,9,文字\r\n`);
   });
 });

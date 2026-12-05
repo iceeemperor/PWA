@@ -22,6 +22,11 @@ export interface TodosPageProps {
    * `seq` jumps again, also to the same item. One that is gone (deleted elsewhere meanwhile) leaves the page as it is.
    */
   focus?: { id: string; seq: number };
+  /**
+   * A record search hit to show on 记录表: the table, with the row's form (narrow) or the row marked (wide); `rowId` is
+   * null for a table hit. A new `seq` opens it again. A table that is gone leaves the page as it is.
+   */
+  openRecord?: { tableId: string; rowId: string | null; seq: number };
 }
 
 /** The item a search hit asked for, as read when it was opened. */
@@ -62,7 +67,7 @@ function deviceZone(): string {
 }
 
 /** The to-do area: 近期 (todos and important calendar items, merged) and 目标 (goals). */
-export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosPageProps) {
+export function TodosPage({ services, onOpenDay, weatherFetchFn, focus, openRecord }: TodosPageProps) {
   const { repo } = services;
   const [tab, setTab] = useState<Tab>('upcoming');
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ upcoming: null, goals: null, records: null });
@@ -87,6 +92,23 @@ export function TodosPage({ services, onOpenDay, weatherFetchFn, focus }: TodosP
       live = false;
     };
   }, [repo, focus]);
+
+  useEffect(() => {
+    if (!openRecord) return;
+    let live = true;
+    repo
+      .get('record_tables', openRecord.tableId)
+      .then((t) => {
+        if (!live || !t || t.deleted_at !== null || t.purged_at !== null) return;
+        setTab('records');
+        setTarget(null);
+        setRecordOpen({ tableId: openRecord.tableId, rowId: openRecord.rowId, seq: ++recordSeq.current });
+      })
+      .catch((e) => console.error('Could not open the table', e));
+    return () => {
+      live = false;
+    };
+  }, [repo, openRecord]);
 
   function pickTab(next: Tab) {
     setTab(next);

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Services } from '../../src/app/services';
 import { addDays, deviceToday } from '../../src/domain/time';
 import { Shell } from '../../src/ui/Shell';
+import { C_AMOUNT, C_CODE, C_NOTE, makeTable, setWide } from '../helpers/records-ui';
 import { createTestServices } from '../helpers/ui-services';
 
 let s: Services;
@@ -225,6 +226,64 @@ describe('opening a search hit', () => {
     await until(() => screen.getByRole('button', { name: '写周报' }));
     await elapse(0);
     expect(screen.queryByRole('form', { name: '编辑待办' })).toBeNull();
+  });
+});
+
+describe('record hits', () => {
+  afterEach(() => setWide(false));
+
+  it('a record hit opens 待办 → 记录表 → that table, with the row form (narrow) or the row marked (wide)', async () => {
+    const t = await makeTable(s);
+    const row = await s.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '1', [C_AMOUNT]: 30, [C_NOTE]: '城堡' } });
+    await s.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '2', [C_AMOUNT]: 5 } });
+    setWide(false);
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.click(nav('日历'));
+
+    // The panel lists it under 记录表, titled by the table, with the row summary.
+    fireEvent.change(box(), { target: { value: '购物 乐高' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('heading', { name: '记录表' }));
+    expect(within(panel()).getByRole('button', { name: /购物.*1 乐高 · \$30 · 城堡/ })).toBeInTheDocument();
+
+    await openHit('购物 乐高', /1 乐高/);
+    await until(() => expect(screen.getByRole('dialog', { name: '编辑这一行' })).toBeInTheDocument());
+    expect(nav('待办')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('tab', { name: '记录表' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: '购物' })).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog', { name: '编辑这一行' })).getByDisplayValue('城堡')).toBeInTheDocument();
+
+    // Wide: the grid, with that row marked and scrolled to.
+    fireEvent.click(within(screen.getByRole('dialog', { name: '编辑这一行' })).getByRole('button', { name: '取消' }));
+    act(() => setWide(true));
+    fireEvent.click(nav('日历'));
+    await openHit('购物 乐高', /1 乐高/);
+    await until(() => expect(document.querySelector('tr.focused')).not.toBeNull());
+    expect(document.querySelectorAll('tr.focused')).toHaveLength(1);
+    expect(within(document.querySelector('tr.focused') as HTMLElement).getByText('城堡')).toBeInTheDocument();
+    expect(scrolled.mock.contexts.at(-1)).toBe(document.querySelector('tr.focused'));
+    expect(screen.queryByRole('dialog', { name: '编辑这一行' })).toBeNull();
+    void row;
+  });
+
+  it('a table hit (a query only in the table name) opens that table without a row', async () => {
+    const t = await makeTable(s);
+    await s.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '1' } });
+    await makeTable(s, { name: '读书' });
+    setWide(false);
+    fakeTimers();
+    render(<Shell services={s} />);
+    await openHit('购物', /购物/);
+    await until(() => expect(screen.getByRole('heading', { name: '购物' })).toBeInTheDocument());
+    expect(screen.getByRole('tab', { name: '记录表' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // Leaving 待办 and coming back from the navigation does not open it again: the tab keeps the table it shows.
+    fireEvent.click(nav('日历'));
+    fireEvent.click(nav('待办'));
+    await until(() => screen.getByRole('tab', { name: '近期' }));
+    await elapse(0);
+    expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
   });
 });
 

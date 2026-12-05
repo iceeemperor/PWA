@@ -6,6 +6,7 @@ import { PurgedRecordError } from '../data/repo';
 import { journalLine } from '../journal/journal-read';
 import { JournalDateTakenError, restoreJournal } from '../journal/journal-writes';
 import { firstLine } from '../notes/markdown';
+import { rowSummary } from '../records/cells';
 import type { EventRecord, OverrideRecord, TableName } from '../domain/types';
 import { useLiveRecords } from './useLiveRecords';
 import { writeErrorMessage } from './write-error';
@@ -73,6 +74,10 @@ export function TrashSection({ services }: { services: Services }) {
   const journal = useLiveRecords(repo, engine, 'journal', { trashed: true });
   const liveEvents = useLiveRecords(repo, engine, 'events');
   const overrides = useLiveRecords(repo, engine, 'event_overrides');
+  const recordTables = useLiveRecords(repo, engine, 'record_tables');
+  const trashedTables = useLiveRecords(repo, engine, 'record_tables', { trashed: true });
+  const recordRows = useLiveRecords(repo, engine, 'record_rows');
+  const trashedRows = useLiveRecords(repo, engine, 'record_rows', { trashed: true });
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -104,6 +109,23 @@ export function TrashSection({ services }: { services: Services }) {
   const noteRows = notes.filter((n) => n.kind === 'note').map((n) => toRow({ ...n, title: noteTitle(n) }, false)).sort(byNewest);
   const journalRows = [...journal].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? -1 : 1));
   const occurrenceRows = cancelledOccurrences(liveEvents, overrides);
+  // A trashed table is listed alone, with the rows that come back with it (spec 4.5); rows trashed on their own are
+  // listed only while their table is live. Restoring a table leaves its rows as they are.
+  const liveTables = new Map(recordTables.map((t) => [t.id, t]));
+  const recordRowsOf = new Map<string, number>();
+  for (const r of recordRows) recordRowsOf.set(r.table_id, (recordRowsOf.get(r.table_id) ?? 0) + 1);
+  const recordItems: { t: 'record_tables' | 'record_rows'; row: Row }[] = [
+    ...trashedTables.map((t) => ({
+      t: 'record_tables' as const,
+      row: toRow({ ...t, title: `${t.name}（含 ${recordRowsOf.get(t.id) ?? 0} 行）` }, false),
+    })),
+    ...trashedRows.flatMap((r) => {
+      const table = liveTables.get(r.table_id);
+      if (table === undefined) return [];
+      const summary = rowSummary(table, r);
+      return [{ t: 'record_rows' as const, row: toRow({ ...r, title: summary === '' ? table.name : `${table.name} · ${summary}` }, false) }];
+    }),
+  ].sort((a, b) => byNewest(a.row, b.row));
 
   async function restore(t: TableName, id: string) {
     clearCopied();
@@ -164,7 +186,7 @@ export function TrashSection({ services }: { services: Services }) {
           {copied}
         </p>
       )}
-      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 && journalRows.length === 0 && memoRows.length === 0 && noteRows.length === 0 ? (
+      {todoRows.length === 0 && eventRows.length === 0 && occurrenceRows.length === 0 && journalRows.length === 0 && memoRows.length === 0 && noteRows.length === 0 && recordItems.length === 0 ? (
         <p className="muted">回收站是空的</p>
       ) : (
         <>
@@ -216,6 +238,28 @@ export function TrashSection({ services }: { services: Services }) {
                         复制
                       </button>
                       <button type="button" className="restore" onClick={() => void restoreDay(r.id)}>
+                        恢复
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {recordItems.length > 0 && (
+            <section>
+              <h4>记录表</h4>
+              <ul className="trash-list">
+                {recordItems.map(({ t, row: r }) => {
+                  const left = daysUntilPurge(r.deletedAt, now);
+                  return (
+                    <li key={r.id}>
+                      <div className="trash-main">
+                        <span data-testid="trash-record-title">{r.title}</span>
+                        <span className="muted">{dateText(r.deletedAt)}</span>
+                        <span className="muted">{left === 0 ? '即将清除' : `还剩 ${left} 天`}</span>
+                      </div>
+                      <button type="button" className="restore" onClick={() => void restore(t, r.id)}>
                         恢复
                       </button>
                     </li>

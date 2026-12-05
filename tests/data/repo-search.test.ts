@@ -17,17 +17,23 @@ beforeEach(async () => {
 afterEach(() => db.close());
 
 describe('repo.search', () => {
-  it('reads the live records of todos, events, notes and journal', async () => {
+  it('reads the live records of todos, events, notes, journal and record tables', async () => {
     const t = await repo.create('todos', { title: 'findme todo' });
     await repo.create('events', { title: 'findme event', starts_at: '2026-11-20', all_day: true });
     await repo.create('notes', { kind: 'memo', body: 'findme memo' });
     await repo.create('journal', { date: '2026-11-30', body: 'findme journal' });
     await repo.create('todos', { title: 'unrelated' });
+    const col = '00000000-0000-4000-8000-00000000aaaa';
+    const table = await repo.create('record_tables', { name: '账', columns: [{ id: col, name: '备注', type: 'text', hidden: false }] });
+    const row = await repo.create('record_rows', { table_id: table.id, cells: { [col]: 'findme row' } });
     const r = await repo.search('findme');
-    expect(r.hits.map((h) => h.group)).toEqual(['todo', 'event', 'memo', 'journal']);
-    expect(r.totals).toEqual({ todo: 1, goal: 0, event: 1, memo: 1, note: 0, journal: 1 });
+    expect(r.hits.map((h) => h.group)).toEqual(['todo', 'event', 'memo', 'journal', 'record']);
+    expect(r.totals).toEqual({ todo: 1, goal: 0, event: 1, memo: 1, note: 0, journal: 1, record: 1 });
+    expect(r.hits.at(-1)).toMatchObject({ table: 'record_rows', id: row.id, parent_id: table.id });
 
     await repo.remove('todos', t.id);
+    // A trashed table hides its rows from search; its rows themselves are untouched.
+    await repo.remove('record_tables', table.id);
     expect((await repo.search('findme')).hits.map((h) => h.group)).toEqual(['event', 'memo', 'journal']);
   });
 

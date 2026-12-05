@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EventRecord, JournalRecord, NoteRecord, TodoRecord } from '../../src/domain/types';
+import type { EventRecord, JournalRecord, NoteRecord, RecordColumn, RecordRowRecord, RecordTableRecord, TodoRecord } from '../../src/domain/types';
 import { SEARCH_GROUPS, searchRecords, type SearchData, type SearchTextCache } from '../../src/search/search';
 
 const base = (id: string, updated = '2026-11-01T00:00:00.000Z') => ({
@@ -25,7 +25,13 @@ const note = (id: string, f: Partial<NoteRecord> = {}): NoteRecord => ({
 const journal = (id: string, f: Partial<JournalRecord> = {}): JournalRecord => ({
   ...base(id, f.updated_at), date: '2026-11-30', body: '', encrypted: false, crypto: null, ...f,
 });
-const data = (d: Partial<SearchData>): SearchData => ({ todos: [], events: [], notes: [], journal: [], ...d });
+const recTable = (id: string, name: string, columns: RecordColumn[], f: Partial<RecordTableRecord> = {}): RecordTableRecord => ({
+  ...base(id, f.updated_at), name, columns, chart: { sum_column: null, group_column: null, date_column: null, period: 'month' }, ...f,
+});
+const recRow = (id: string, table_id: string, cells: RecordRowRecord['cells'], f: Partial<RecordRowRecord> = {}): RecordRowRecord => ({
+  ...base(id, f.updated_at), table_id, cells, cell_colors: {}, row_color: null, ...f,
+});
+const data = (d: Partial<SearchData>): SearchData => ({ todos: [], events: [], notes: [], journal: [], record_tables: [], record_rows: [], ...d });
 const ids = (r: { hits: { id: string }[] }) => r.hits.map((h) => h.id);
 
 describe('searchRecords', () => {
@@ -86,10 +92,10 @@ describe('searchRecords', () => {
     const all = searchRecords(d, 'k');
     expect(ids(all)).toEqual(['t2', 't3', 't1', 'g', 'ev', 'm', 'n1', 'j']);
     expect(all.hits.map((h) => h.group)).toEqual(['todo', 'todo', 'todo', 'goal', 'event', 'memo', 'note', 'journal']);
-    expect(SEARCH_GROUPS).toEqual(['todo', 'goal', 'event', 'memo', 'note', 'journal']);
+    expect(SEARCH_GROUPS).toEqual(['todo', 'goal', 'event', 'memo', 'note', 'journal', 'record']);
     const limited = searchRecords(d, 'k', { limit: 2 });
     expect(ids(limited)).toEqual(['t2', 't3', 'g', 'ev', 'm', 'n1', 'j']);
-    expect(limited.totals).toEqual({ todo: 3, goal: 1, event: 1, memo: 1, note: 1, journal: 1 });
+    expect(limited.totals).toEqual({ todo: 3, goal: 1, event: 1, memo: 1, note: 1, journal: 1, record: 0 });
   });
 
   it('done todos and goals say done; archived memos and notes say archived', () => {
@@ -256,5 +262,68 @@ describe('searchRecords', () => {
     expect(every.hits).toHaveLength(1000);
     expect(every.hits[0].snippet).toContain('tailword');
     expect(bestAll).toBeLessThan(400); // about 50 ms alone (400+ ms before windowing); loose because the full suite runs files in parallel
+  });
+});
+
+describe('searchRecords: record tables', () => {
+  const columns: RecordColumn[] = [
+    { id: 'c-date', name: '日期', type: 'date', hidden: false },
+    { id: 'c-code', name: '类型', type: 'code', hidden: false, legend: [{ code: '1', label: '乐高' }, { code: '2', label: '食物' }] },
+    { id: 'c-amt', name: '金额', type: 'number', hidden: false, unit: '$', unit_position: 'before' },
+    { id: 'c-st', name: '状态', type: 'status', hidden: false, options: [{ id: 's1', label: '已到', color: 'green' }] },
+    { id: 'c-note', name: '备注', type: 'text', hidden: false },
+    { id: 'c-secret', name: '旧列', type: 'text', hidden: true },
+  ];
+  const shop = recTable('t-shop', '购物', columns);
+  const rows = [
+    recRow('r-lego', 't-shop', { 'c-date': '2026-03-05', 'c-code': '1', 'c-amt': 30, 'c-st': 's1', 'c-note': '城堡' }),
+    recRow('r-food', 't-shop', { 'c-date': '2026-03-06', 'c-code': '2', 'c-amt': 12.5, 'c-secret': 'hiddenword' }),
+  ];
+  const d = data({ record_tables: [shop], record_rows: rows });
+
+  it('record rows are searched by table name plus their own text, codes by code and meaning, statuses by name', () => {
+    expect(ids(searchRecords(d, '购物 乐高'))).toEqual(['r-lego']);
+    expect(ids(searchRecords(d, '食物'))).toEqual(['r-food']);
+    expect(ids(searchRecords(d, '已到'))).toEqual(['r-lego']);
+    expect(ids(searchRecords(d, '$12.5'))).toEqual(['r-food']); // a number as shown, with its unit
+    expect(ids(searchRecords(d, '2026-03-05'))).toEqual(['r-lego']); // a date as in the grid
+    expect(ids(searchRecords(d, '3月6日'))).toEqual(['r-food']); // and as on a card
+    expect(ids(searchRecords(d, '城堡 食物'))).toEqual([]);
+    const hit = searchRecords(d, '购物 乐高').hits[0];
+    expect(hit).toMatchObject({ table: 'record_rows', group: 'record', parent_id: 't-shop', title: '购物', titleRanges: [[0, 2]] });
+    expect(hit.snippet).toBe('3月5日 · 1 乐高 · $30 · 已到 · 城堡');
+    expect(hit.snippetRanges).toEqual([[9, 11]]);
+  });
+
+  it('a query matched only by the table name gives one hit for the table, not one per row', () => {
+    const r = searchRecords(d, '购物');
+    expect(r.hits).toHaveLength(1);
+    expect(r.hits[0]).toMatchObject({ table: 'record_tables', id: 't-shop', group: 'record', parent_id: null, title: '购物', snippet: '2 行' });
+    expect(r.totals.record).toBe(1);
+    // A term in a row's own text too makes that row a hit, listed after the table.
+    const both = data({ record_tables: [shop], record_rows: [...rows, recRow('r-word', 't-shop', { 'c-note': '网上购物' })] });
+    expect(ids(searchRecords(both, '购物'))).toEqual(['t-shop', 'r-word']);
+    // A table without rows is still found by its name.
+    expect(ids(searchRecords(data({ record_tables: [recTable('t-empty', '读书', columns)] }), '读书'))).toEqual(['t-empty']);
+  });
+
+  it('rows of a trashed table and trashed rows are not found; hidden columns are not searched', () => {
+    expect(ids(searchRecords(d, 'hiddenword'))).toEqual([]);
+    expect(ids(searchRecords(d, '旧列'))).toEqual([]);
+    // The table is not in the live list (trashed): its rows are not found either.
+    expect(ids(searchRecords(data({ record_rows: rows }), '乐高'))).toEqual([]);
+    expect(ids(searchRecords(data({ record_tables: [{ ...shop, deleted_at: '2026-11-01T00:00:00.000Z' }], record_rows: rows }), '乐高'))).toEqual([]);
+    const trashedRow = { ...rows[0], deleted_at: '2026-11-01T00:00:00.000Z' };
+    expect(ids(searchRecords(data({ record_tables: [shop], record_rows: [trashedRow] }), '乐高'))).toEqual([]);
+  });
+
+  it('a column whose type changed or a status that is gone is searched as shown, never throws', () => {
+    const changed = recTable('t-x', '账', [
+      { id: 'c-amt', name: '金额', type: 'date', hidden: false },
+      { id: 'c-st', name: '状态', type: 'status', hidden: false, options: [] },
+    ]);
+    const r = data({ record_tables: [changed], record_rows: [recRow('r', 't-x', { 'c-amt': 42, 'c-st': 'gone' })] });
+    expect(ids(searchRecords(r, '42'))).toEqual(['r']);
+    expect(searchRecords(r, '42').hits[0].snippet).toBe('42 · 未知状态');
   });
 });

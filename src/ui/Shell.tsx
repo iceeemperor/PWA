@@ -83,6 +83,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
     // A page opened from the navigation shows no search hit, so coming back to 待办 or 备忘 does not jump again.
     setTodoFocus(undefined);
     setMemoFocus(undefined);
+    setRecordFocus(undefined);
     if (next === 'journal' && tab !== 'journal' && journal.date === journal.setOn) {
       const today = deviceToday();
       if (today !== journal.date) setJournal({ date: today, setOn: today });
@@ -101,6 +102,8 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
   // The item a todo, goal or memo hit asks its page to show. `seq` grows with every hit, so the same hit jumps again.
   const [todoFocus, setTodoFocus] = useState<{ id: string; seq: number } | undefined>(undefined);
   const [memoFocus, setMemoFocus] = useState<{ id: string; seq: number } | undefined>(undefined);
+  // The record table (and row, null for a table hit) a record hit asks 待办 → 记录表 to show.
+  const [recordFocus, setRecordFocus] = useState<{ tableId: string; rowId: string | null; seq: number } | undefined>(undefined);
   const hitSeq = useRef(0);
   /**
    * Opens a hit where it lives (plan decision 9). Leaving a page unmounts its editor, which saves what it holds as when
@@ -114,7 +117,14 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
     switch (hit.group) {
       case 'todo':
       case 'goal':
+        // Only the latest hit is shown when 待办 mounts again.
+        setRecordFocus(undefined);
         setTodoFocus({ id: hit.id, seq });
+        setTab('todos');
+        return;
+      case 'record':
+        setTodoFocus(undefined);
+        setRecordFocus(hit.parent_id === null ? { tableId: hit.id, rowId: null, seq } : { tableId: hit.parent_id, rowId: hit.id, seq });
         setTab('todos');
         return;
       case 'memo':
@@ -230,6 +240,7 @@ export function Shell({ services, confirmFn = defaultConfirm }: ShellProps) {
               <TodosPage
                 services={services}
                 focus={todoFocus}
+                openRecord={recordFocus}
                 onOpenDay={(date) => {
                   setDay(date);
                   setTab('calendar');
