@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Services } from '../app/services';
 import type { RecordRowRecord, RecordTableRecord } from '../domain/types';
 import { deviceToday } from '../domain/time';
@@ -43,6 +43,21 @@ export function RecordTablePage({ services, tableId, focusRowId, startInSettings
     setFocusDone(true);
     setForm(focusRowId);
   }
+  // A row that is gone (trashed or deleted elsewhere since the search) is not waited for: restored later, its form
+  // must not pop up.
+  useEffect(() => {
+    if (focusRowId === null) return;
+    let live = true;
+    repo
+      .get('record_rows', focusRowId)
+      .then((r) => {
+        if (live && (!r || r.deleted_at !== null || r.purged_at !== null || r.table_id !== tableId)) setFocusDone(true);
+      })
+      .catch((e) => console.error('Could not read the row', e));
+    return () => {
+      live = false;
+    };
+  }, [repo, focusRowId, tableId]);
 
   return (
     <div className="record-table-page">

@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate';
-import type { CellValue, RecordColumn, RecordRowRecord, RecordTableRecord } from '../domain/types';
-import { formatNumber, isDateString, sortRows, visibleColumns } from '../records/cells';
+import type { RecordColumn, RecordRowRecord, RecordTableRecord } from '../domain/types';
+import { cellView, formatNumber, sortRows, visibleColumns } from '../records/cells';
 
 export interface NoteLike {
   id: string;
@@ -57,37 +57,13 @@ function frontMatter(n: NoteLike): string {
 }
 
 /**
- * One CSV field (stage 7 spec 9): a code as "代号 含义", a status by its name, a check as 是/否, a number without its unit,
- * a date as YYYY-MM-DD. A value that does not fit the column (changed on another device), an unknown status or code,
- * is written as stored.
+ * One CSV field (stage 7 spec 9): a cell as the app shows it (cellView: a code as "代号 含义", a status by its name or
+ * 未知状态, a check as 是/否, a date as YYYY-MM-DD, a value that does not fit its column as its raw text), except that a
+ * number is written without its unit.
  */
-function csvValue(col: RecordColumn, v: CellValue | undefined): string {
-  if (v === undefined) return '';
-  switch (col.type) {
-    case 'text':
-      if (typeof v === 'string') return v;
-      break;
-    case 'number':
-      if (typeof v === 'number' && Number.isFinite(v)) return formatNumber(v);
-      break;
-    case 'date':
-      if (isDateString(v)) return v;
-      break;
-    case 'check':
-      if (typeof v === 'boolean') return v ? '是' : '否';
-      break;
-    case 'code': {
-      const entry = typeof v === 'string' ? col.legend?.find((l) => l.code === v) : undefined;
-      if (entry) return entry.label === '' ? entry.code : `${entry.code} ${entry.label}`;
-      break;
-    }
-    case 'status': {
-      const opt = typeof v === 'string' ? col.options?.find((o) => o.id === v) : undefined;
-      if (opt) return opt.label;
-      break;
-    }
-  }
-  return String(v);
+function csvValue(col: RecordColumn, row: RecordRowRecord): string {
+  const v = row.cells[col.id];
+  return col.type === 'number' && typeof v === 'number' && Number.isFinite(v) ? formatNumber(v) : cellView(col, row).text;
 }
 
 /** RFC 4180: a field with a comma, quote or line break is quoted, its quotes doubled. */
@@ -102,15 +78,16 @@ const BOM = String.fromCharCode(0xfeff);
 function tableCsv(t: RecordTableRecord, rows: RecordRowRecord[]): Uint8Array {
   const cols = visibleColumns(t);
   const lines = [cols.map((c) => csvField(c.name)).join(',')];
-  if (cols.length > 0) for (const r of sortRows(t, rows)) lines.push(cols.map((c) => csvField(csvValue(c, r.cells[c.id]))).join(','));
+  if (cols.length > 0) for (const r of sortRows(t, rows)) lines.push(cols.map((c) => csvField(csvValue(c, r))).join(','));
   return strToU8(`${BOM}${lines.join('\r\n')}\r\n`);
 }
 
-/** A table name as a file name: characters no file system takes become _. */
+/** A table name as a file name: characters no file system takes become _; a name Windows reserves gets a _ after it. */
 function csvFileStem(name: string): string {
   // eslint-disable-next-line no-control-regex
   const stem = name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, '_').replace(/^\s+|[\s.]+$/g, '');
-  return stem === '' ? '_' : stem;
+  if (stem === '') return '_';
+  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem) ? `${stem}_` : stem;
 }
 
 export function buildMarkdownZip(

@@ -264,7 +264,8 @@ describe('record hits', () => {
     expect(within(document.querySelector('tr.focused') as HTMLElement).getByText('城堡')).toBeInTheDocument();
     expect(scrolled.mock.contexts.at(-1)).toBe(document.querySelector('tr.focused'));
     expect(screen.queryByRole('dialog', { name: '编辑这一行' })).toBeNull();
-    void row;
+    expect(document.querySelector('tr.focused')).toBe(screen.getAllByRole('row').find((tr) => within(tr).queryByText('城堡'))!);
+    expect((await s.repo.get('record_rows', row.id))?.cells).toEqual({ [C_CODE]: '1', [C_AMOUNT]: 30, [C_NOTE]: '城堡' });
   });
 
   it('a table hit (a query only in the table name) opens that table without a row', async () => {
@@ -278,12 +279,60 @@ describe('record hits', () => {
     await until(() => expect(screen.getByRole('heading', { name: '购物' })).toBeInTheDocument());
     expect(screen.getByRole('tab', { name: '记录表' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('dialog')).toBeNull();
-    // Leaving 待办 and coming back from the navigation does not open it again: the tab keeps the table it shows.
+    // Leaving 待办 and coming back from the navigation does not open the table again: 待办 mounts afresh on 近期.
     fireEvent.click(nav('日历'));
     fireEvent.click(nav('待办'));
     await until(() => screen.getByRole('tab', { name: '近期' }));
     await elapse(0);
     expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+describe('record hits that are gone by the time they are clicked', () => {
+  afterEach(() => setWide(false));
+
+  it('a hit whose table is trashed after the search opens 待办 as it was, not the table', async () => {
+    const t = await makeTable(s);
+    await s.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '1', [C_NOTE]: '城堡' } });
+    setWide(false);
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.click(nav('日历'));
+    fireEvent.change(box(), { target: { value: '城堡' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /城堡/ }));
+    await s.repo.remove('record_tables', t.id);
+    // Clicked before the panel searches again.
+    fireEvent.click(within(panel()).getByRole('button', { name: /城堡/ }));
+    await until(() => expect(nav('待办')).toHaveAttribute('aria-current', 'page'));
+    await elapse(0);
+    await until(() => expect(screen.getByRole('tab', { name: '近期' })).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.queryByRole('heading', { name: '购物' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a hit whose row is trashed after the search opens its table; restoring the row later opens no form', async () => {
+    const t = await makeTable(s);
+    const row = await s.repo.create('record_rows', { table_id: t.id, cells: { [C_CODE]: '1', [C_NOTE]: '城堡' } });
+    await s.repo.create('record_rows', { table_id: t.id, cells: { [C_NOTE]: '别的' } });
+    setWide(false);
+    fakeTimers();
+    render(<Shell services={s} />);
+    fireEvent.change(box(), { target: { value: '城堡' } });
+    await elapse();
+    await until(() => within(panel()).getByRole('button', { name: /城堡/ }));
+    await s.repo.remove('record_rows', row.id);
+    fireEvent.click(within(panel()).getByRole('button', { name: /城堡/ }));
+    await until(() => expect(screen.getByRole('heading', { name: '购物' })).toBeInTheDocument());
+    await until(() => screen.getByText('别的'));
+    await elapse(0);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => {
+      await s.repo.restore('record_rows', row.id);
+    });
+    await until(() => screen.getByText('城堡'));
+    await elapse(0);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 

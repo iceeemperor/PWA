@@ -138,6 +138,12 @@ describe('buildMarkdownZip: record tables', () => {
     expect(files['records/a_b_c_.csv']).toBe(`${BOM}日期,类型,金额,状态,备注,已付\r\n`);
   });
 
+  it('a table named like a Windows device (CON, nul, Com1, LPT9) gets a _ after its name', () => {
+    const names = ['CON', 'nul', 'Com1', 'LPT9', 'console'];
+    const files = unzip(buildMarkdownZip({ notes: [], journal: [], record_tables: names.map((n, i) => table(`t${i}`, n)), record_rows: [] }, 'all'));
+    expect(Object.keys(files).sort()).toEqual(['records/CON_.csv', 'records/Com1_.csv', 'records/LPT9_.csv', 'records/console.csv', 'records/nul_.csv']);
+  });
+
   it('the 只导出日记 scope has no records', () => {
     const files = unzip(buildMarkdownZip({ notes: [], journal: [j('2026-11-05')], record_tables: [table('t1', '购物')], record_rows: [] }, 'journal'));
     expect(Object.keys(files)).toEqual(['journal/2026-11-05.md']);
@@ -157,6 +163,6 @@ describe('buildMarkdownZip: record tables', () => {
       notes: [], journal: [], record_tables: [broken],
       record_rows: [row('r', 't1', { 'c-amt': 42, 'c-st': 's-gone', 'c-code': '9', 'c-note': '文字', 'c-paid': 1 })],
     }, 'all'));
-    expect(files['records/账.csv']).toBe(`${BOM}金额,状态,类型,备注\r\n42,s-gone,9,文字\r\n`);
+    expect(files['records/账.csv']).toBe(`${BOM}金额,状态,类型,备注\r\n42,未知状态,9,文字\r\n`);
   });
 });
